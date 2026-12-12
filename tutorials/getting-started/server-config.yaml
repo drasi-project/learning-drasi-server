@@ -1,6 +1,6 @@
 # Copyright 2026 The Drasi Authors.
 # Licensed under the Apache License, Version 2.0.
-# Completed walkthrough reference (end of Step 7; Step 8 changes no configuration). Begin the tutorial with step 3 instead.
+# Completed walkthrough reference (end of Step 8). Begin the tutorial with step 3 instead.
 apiVersion: drasi.io/v1
 host: 127.0.0.1
 port: ${SERVER_PORT:-8180}
@@ -23,7 +23,8 @@ instances:
       instance:
         id: getting-started-server
       defaults:
-        # Every transformer (query) keeps its indexes in the durable store.
+        # Every transformer (query) keeps its indexes in the durable store
+        # (Step 8), unless it names another store.
         storage:
           transformers: durable
       storage:
@@ -112,7 +113,7 @@ instances:
           kind: drasi.query/indexed
           inputs: [all-messages, location-tracker]
           # The HTTP Source cannot replay missed changes, so this query keeps its
-          # indexes in memory and rebuilds them at every start.
+          # indexes in memory and rebuilds them at every start (Step 8).
           storage: memory
           config:
             query: |

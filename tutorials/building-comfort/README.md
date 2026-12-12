@@ -381,8 +381,11 @@ disk, under `.runtime/data/`. The source keeps its position in its replication
 slot in the same store. That data is kept under each component's ID, and the
 instance's `configurationStore` keeps the configuration, with those IDs, in
 `.runtime/data/` too, so every component finds its saved state after a
-restart. Server refuses durable state without it: each start would give the
-components new IDs.
+restart. Without it, Server refuses a component that keeps durable state and
+has no `id` of its own (rule `M1.i`), because each start would give it a new
+ID, unless the instance sets `predictableComponentIds: true`: Server then
+derives each such ID from the component's name and the settings that decide
+its stored state, so it is the same at every start.
 
 Try it. Break two rooms so that every kind of alert is active:
 

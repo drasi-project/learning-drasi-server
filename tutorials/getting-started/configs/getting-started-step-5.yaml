@@ -22,14 +22,10 @@ instances:
       version: 1
       instance:
         id: getting-started-server
-      defaults:
-        # Every transformer (query) keeps its indexes in the durable store.
-        storage:
-          transformers: durable
       storage:
         # A durable store on disk (RocksDB, under the run directory's data/).
-        # The PostgreSQL Source keeps its position in the change stream here,
-        # and the queries their indexes.
+        # The PostgreSQL Source keeps its position in the change stream here.
+        # The queries keep their indexes in memory until Step 8.
         durable:
           kind: drasi.rocksdb/indexes
           config:

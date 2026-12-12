@@ -20,7 +20,7 @@ code to write.
 | [5. Count messages](#step-5-of-8-add-an-aggregation-query-and-stream-it) | Add `message-counts` and stream its changes through SSE |
 | [6. Detect inactivity](#step-6-of-8-add-time-based-detection) | Watch `inactive-senders` change without new database writes |
 | [7. Join locations](#step-7-of-8-add-cross-source-joins) | Join the message feed with live HTTP location updates |
-| [8. Keep query state](#step-8-of-8-keep-query-state-across-restarts) | Restart Server and see the queries resume from their saved state instead of rebuilding |
+| [8. Keep query state](#step-8-of-8-keep-query-state-across-restarts) | Move the running queries to durable storage, then restart Server and see them resume instead of rebuilding |
 
 **One graph definition describes the whole instance.** Drasi Server hosts
 DrasiLib instances, and each instance is described by one *graph definition*:
@@ -83,9 +83,10 @@ Bootstrap Provider, the HTTP Source, the Log and SSE Reactions, and
 `drasi-transformer-query`, which runs continuous queries
 (`drasi.query/indexed`). Server loads plugins only at startup and creates a
 query only when the query plugin is loaded. The query plugin includes the
-standard middleware and JQ support. The RocksDB store used in Step 8 is part of
-Server itself. The build records source/build provenance and copies the exact
-artifacts to a private hash-checked bundle. `build-cli` builds this
+standard middleware and JQ support. The RocksDB store that the Source uses from
+Step 3, and the queries from Step 8, is part of Server itself. The build records
+source/build provenance and copies the exact artifacts to a private
+hash-checked bundle. `build-cli` builds this
 repository's `tutorials/sse-cli`, installs a private copy, and records its
 provenance. Every start verifies the bundle; every `stream` command verifies
 the CLI. After editing either checkout or the CLI, rebuild the corresponding
@@ -165,9 +166,6 @@ instances:
       version: 1
       instance:
         id: getting-started-server
-      defaults:
-        storage:
-          transformers: durable
       storage:
         durable:
           kind: drasi.rocksdb/indexes
@@ -228,18 +226,22 @@ store, RocksDB files under `data/durable` in the run directory, so it never
 misses a change while Server is stopped. `coordinatedSnapshot: true` lets every
 new reader start from a consistent snapshot while the Source keeps streaming.
 
-`defaults` gives every transformer, that is every query, the same `durable`
-store: each query keeps its indexes, its current results and its position in
-each input there, so a restart resumes it instead of rebuilding it (Step 8).
+`all-messages` names no store, so it keeps its indexes in memory, the store
+that always exists. In Step 8 you will move the running queries to the
+`durable` store as well.
 
 The durable store keeps each component's data under the component's ID, which
 Server gives each component. `configurationStore` keeps the instance's
 configuration, with those IDs, in a file under `data/` in the run directory, so
-the Source and the queries have the same IDs, and find their data, after a
-restart. Server
-checks this before it stores anything: without a configuration store it
-refuses a component that keeps data in a durable store, because the component
-would get a new ID at every start and never find that data again.
+the Source has the same ID, and finds its position, after a restart. Server
+checks this before it stores anything. Without a configuration store it refuses
+a component that keeps data in a durable store and has no `id` of its own (rule
+`M1.i`), because the component would get a new ID at every start and never find
+that data again. The other way out is `predictableComponentIds: true` beside
+`definition`: Server then derives each such ID from the component's name, kind,
+inputs, store and the settings that decide its stored state, so the ID is the
+same at every start without a configuration store, and a change of those
+settings starts the component's state afresh. This tutorial keeps the store.
 
 `all-messages` is a GQL query. `MATCH` selects every `Message` node and
 `RETURN` projects three fields. There is no filter, so its result set is every
@@ -693,7 +695,6 @@ The join query reads the message **query output** and the new **Source output**
 name: messages-with-location
 kind: drasi.query/indexed
 inputs: [all-messages, location-tracker]
-storage: memory
 config:
   query: |
     MATCH (m:Message)-[:FROM_USER]->(u:UserLocation)
@@ -713,18 +714,9 @@ config:
 Both inputs publish the same kind of graph changes, so a result node from
 `all-messages` joins just like a node from a Source.
 
-The join keeps its indexes in `memory`, not in the `durable` store the other
-queries use. A durable query has to be able to ask each input, after a
-restart, for the changes it missed while Server was stopped. PostgreSQL can:
-the Source's replication slot keeps each change until Drasi confirms it, and
-the queries that read `all-messages` can ask that query. The HTTP Source
-cannot: it only sees the requests sent to it while it runs, and numbers its
-changes again in each process. Server checks this before it stores anything.
-Try it: post the join without `storage: memory`, and Server refuses it and
-changes nothing; the response's `issues` name the field,
-`transformers.messages-with-location.inputs[1].from`, and the rule, `M1.a`:
-the durable query requires `restartableOutput` of `location-tracker`, which
-provides none. With `storage: memory` the join is accepted:
+Like every query so far, the join keeps its indexes in memory. Step 8 shows
+why it has to stay there when the other queries move to the durable store.
+Add it:
 
 ```bash
 curl --fail-with-body -X POST http://127.0.0.1:8180/api/v1/instances/getting-started-server/queries \
@@ -821,17 +813,157 @@ Sources and five queries, with `location-tracker -> messages-with-location`
 beside `all-messages -> messages-with-location`.
 
 ## Step 8 of 8: Keep Query State Across Restarts
-Since Step 3 every query except the join keeps its indexes, its current
-results, and its position in each input's change stream in the `durable`
-store, under `.runtime/<run-id>/data/durable`. Stopping Server keeps them. A
-restart then resumes each query from its position: the query applies only the
-changes it has not seen, instead of reading all of its input rows again. The
-join keeps its indexes in memory, so the next start rebuilds it.
+So far every query keeps its indexes, the data it needs to update its results,
+in memory. Stopping Server discards them, and the next start rebuilds every
+query by reading all of its input rows again. With **durable storage**, each
+query keeps its indexes, its current results, and its position in each input's
+change stream in a durable store. A restart then resumes from that position:
+the query applies only the changes it has not seen.
+
+You will move the running queries to the `durable` store the Source already
+uses, without stopping Server, and then restart Server.
+
+### Edit the definition
+
+Stop the SSE CLI if it is running (Ctrl+C in Terminal 3), so that its
+temporary reaction is neither in the definition you export nor removed by the
+change below, which replaces the instance's whole definition.
+
+The configuration store, not a file, holds the instance's configuration, so
+change it through the API. Export the running definition in Terminal 2 into
+the run directory (its name is your `DRASI_RUN_ID`):
+
+```bash
+curl --fail-with-body -H 'Accept: application/yaml' \
+  -o .runtime/getting-started-cg/definition.yaml \
+  http://127.0.0.1:8180/api/v1/instances/getting-started-server/definition
+```
+
+The export is in normal form: keys are sorted, comments are not kept, and
+values that equal their defaults are left out. Open the file and add
+`defaults` below `version: 1`, so every transformer keeps its state in the
+`durable` store:
+
+```yaml
+version: 1
+defaults:
+  storage:
+    transformers: durable
+```
+
+Before applying a change, you can ask Server what it would do. Preview it:
+
+```bash
+curl --fail-with-body -X POST \
+  http://127.0.0.1:8180/api/v1/instances/getting-started-server/definition/preview \
+  -H 'Content-Type: application/yaml' \
+  --data-binary @.runtime/getting-started-cg/definition.yaml
+```
+
+Server refuses it (`400`). The response's `issues` name the field,
+`transformers.messages-with-location.inputs[1].from`, and the rule, `M1.a`:
+the durable join requires `restartableOutput` of `location-tracker`, which
+provides none. A durable query has to be able to ask each input, after a
+restart, for the changes it missed while Server was stopped. PostgreSQL can:
+the Source's replication slot keeps each change until Drasi confirms it, and
+the queries that read `all-messages` can ask that query, which this change
+makes durable too. The HTTP Source cannot: it only sees the requests sent to
+it while it runs, and numbers its changes again in each process. Server checks
+such requirements before it stores anything, so a refused apply changes
+nothing either.
+
+Keep the join in memory. Find `messages-with-location` under `transformers`
+and give it the store that always exists, `memory`:
+
+```yaml
+  messages-with-location:
+    storage: memory
+    config:
+      # ... keep the existing settings ...
+```
+
+Preview again, this time listing what Server plans for each component it
+changes:
+
+```bash
+curl --fail-with-body -s -X POST \
+  http://127.0.0.1:8180/api/v1/instances/getting-started-server/definition/preview \
+  -H 'Content-Type: application/yaml' \
+  --data-binary @.runtime/getting-started-cg/definition.yaml |
+  python3 -c 'import json, sys
+for op in json.load(sys.stdin)["data"]["operations"]:
+    if "plan" in op: print(op["after"]["name"], op["plan"]["mode"], op["plan"]["data"])'
+```
+
+```text
+all-messages recreate rebootstrap
+hello-world-senders recreate rebootstrap
+inactive-senders recreate rebootstrap
+message-counts recreate rebootstrap
+messages-with-location recreate rebootstrap
+```
+
+The lines can come in another order. Moving a running query to another store
+recreates it: its state in memory goes with the old query, and the new one
+reads its inputs' current rows again (`rebootstrap`) into the durable store.
+The join stays in memory, but it is rebuilt too, because the query it reads
+starts again. The Sources and the Log Reaction are not changed. Apply the
+definition:
+
+```bash
+curl --fail-with-body -X PUT \
+  http://127.0.0.1:8180/api/v1/instances/getting-started-server/definition \
+  -H 'Content-Type: application/yaml' \
+  --data-binary @.runtime/getting-started-cg/definition.yaml
+```
+
+`PUT .../definition` makes the file the instance's whole definition: Server
+creates what it adds, updates what differs and removes what it omits.
+(`?mode=merge` only adds and updates, and cannot change `defaults`, which
+describe the whole instance.) The response carries the new `revision` and the
+same operations as the preview.
+
+### See that the queries keep working
+
+```bash
+python3 scripts/demo.py check
+python3 scripts/demo.py results hello-world-senders
+```
+
+Every component is `Running`; the runtime response (`GET .../runtime`, Step 3)
+shows each with the ID it had before. `hello-world-senders` still lists Brian
+Kernighan and Alice: the rebuilt queries read the current rows again. Insert a
+message:
+
+```bash
+python3 scripts/demo.py sql <<'SQL'
+INSERT INTO "Message" ("From", "Message") VALUES ('Frank', 'Hello World');
+SQL
+```
+
+The Log Reaction, which kept running, prints Frank's `ADD` from both queries.
+The sequence numbers start again at `1`, because each recreated query's
+output started again. The four queries that do not read the HTTP Source now
+keep their state under `.runtime/<run-id>/data/durable`.
+
+`inactive-senders` read the table again too, and recorded the time of the move
+as every sender's change time: its results are empty until 20 seconds after
+the move, and then list every sender with that `LastMessageTimestamp`; Frank
+follows 20 seconds after his message, with its time. Wait for that, and note
+the timestamps:
+
+```bash
+python3 scripts/demo.py results inactive-senders
+```
+
+The join is empty: no component stored the HTTP locations. Send them again
+with `python3 scripts/demo.py locations`; Brian is back at
+`Building A, Floor 3`.
 
 ### Change data while Server is stopped
 
-Stop the SSE CLI if it is running, then stop Server with **Ctrl+C in
-Terminal 1**. While it is stopped, insert a message in Terminal 2:
+Stop Server with **Ctrl+C in Terminal 1**. While it is stopped, insert a
+message in Terminal 2:
 
 ```bash
 python3 scripts/demo.py sql <<'SQL'
@@ -839,25 +971,32 @@ INSERT INTO "Message" ("From", "Message") VALUES ('Dana', 'Hello World');
 SQL
 ```
 
-Start Server again with `python3 scripts/demo.py start`, then check the
-filtered query in Terminal 2:
+Start Server again with `python3 scripts/demo.py start`. It continues from the
+configuration store: the queries are durable, with the IDs, and so the data,
+they had. Check the queries in Terminal 2:
 
 ```bash
+python3 scripts/demo.py results inactive-senders
 python3 scripts/demo.py results hello-world-senders
 ```
 
-Dana is listed. The durable queries did not read the table again: they resumed
-from their saved positions and processed only Dana's insert. `message-counts`
-counts one more `Hello World` message, and Dana joins `inactive-senders` 20
-seconds after Server processed her message.
+`inactive-senders` lists every sender at once, with the same
+`LastMessageTimestamp` as before the restart. A rebuilt query would have read
+the table again, recorded the start time instead, and listed nobody for 20
+seconds. Dana is in `hello-world-senders`: the durable queries resumed from
+their saved positions and processed only Dana's insert, which waited in the
+Source's replication slot. The Log Reaction prints only Dana's `ADD`s, with
+the next sequence numbers. `message-counts` counts one more `Hello World`
+message, and Dana joins `inactive-senders` 20 seconds after Server processed
+her message.
 
 The in-memory join starts empty after every restart. Send the locations again
-(`python3 scripts/demo.py locations`) to see the joined rows return; Brian is
-back at `Building A, Floor 3`, and Carol has no location until you send hers.
+(`python3 scripts/demo.py locations`) to see the joined rows return; Carol has
+no location until you send hers.
 
-`server-config.yaml` is the reference configuration for the end of the
-walkthrough: two Sources, five queries with durable storage except the
-in-memory join, and the Log Reaction.
+`server-config.yaml` is the reference configuration for the end of this step:
+two Sources, five queries with durable storage except the in-memory join, and
+the Log Reaction.
 
 ## Stop and Clean Up
 Stop SSE before Server. A normal CLI exit (Ctrl+C) deletes its temporary
@@ -925,7 +1064,8 @@ bash scripts/run-end-to-end.sh
 This uses a fresh run name, free loopback ports, and isolated owned data.
 It exercises the same eight-step sequence: the incremental five-query graph,
 controlled SQL/HTTP changes, timer transitions, the SSE snapshot and changes,
-and the durable restart. It then cleans only its resources and writes
+the refused and the accepted move to durable storage, and the restart. It then
+cleans only its resources and writes
 `acceptance.json` in its run directory. It does not invoke Cargo.
 
 Lightweight configuration/helper tests use a separate test-only environment:
@@ -948,10 +1088,11 @@ aggregations, time-based conditions, and a cross-source join. Along the way:
   check the component's status to know when it is running.
 - Results leave the graph only through reactions. A Log Reaction prints
   changes; an SSE Reaction serves a query's current rows and then its changes.
-- Durable storage lets queries resume after a restart. A durable query needs
-  inputs that can replay what it missed, and each query can choose memory
-  instead. Server checks such requirements before it stores a change, and
-  names the field and the rule of each one a change does not meet.
+- Durable storage lets queries resume after a restart. A running query moves
+  to it with a change to the definition, which rebuilds it once. A durable
+  query needs inputs that can replay what it missed, and each query can choose
+  memory instead. Server checks such requirements before it stores a change,
+  and names the field and the rule of each one a change does not meet.
 
 For another scenario, keep the same approach: establish the input data,
 project a useful shared result, add focused queries, then attach reactions

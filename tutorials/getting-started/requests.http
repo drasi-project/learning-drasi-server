@@ -73,6 +73,19 @@ Content-Type: application/json
 
 {"operation":"insert","element":{"type":"node","id":"carol","labels":["UserLocation"],"properties":{"name":"Carol","location":"Home Office","status":"online"}}}
 
+### Step 8: preview the edited export (defaults.storage.transformers: durable;
+# the join with storage: memory). Adjust the run directory to your DRASI_RUN_ID.
+POST {{api}}/definition/preview
+Content-Type: application/yaml
+
+< ./.runtime/getting-started-cg/definition.yaml
+
+### Step 8: apply it as the instance's whole definition
+PUT {{api}}/definition
+Content-Type: application/yaml
+
+< ./.runtime/getting-started-cg/definition.yaml
+
 ### The recorded configuration changes after revision 1
 GET {{api}}/changes?after=1
 

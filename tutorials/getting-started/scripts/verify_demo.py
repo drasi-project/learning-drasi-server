@@ -147,16 +147,41 @@ class Stream:
                 json.dumps(self.received, indent=2) + "\n")
 
 
-def refusal(collection, text):
-    """POST the YAML `text` and return the Server's 400 refusal body; fail if accepted."""
+def refusal(path, text, method="POST"):
+    """Send the YAML `text` and return the Server's 400 refusal body; fail if accepted."""
     try:
-        demo.api(collection, method="POST", yaml=text)
+        demo.api(path, method=method, yaml=text)
     except RuntimeError as error:
         message = str(error)
         if ": HTTP 400: " not in message:
             raise
         return json.loads(message.split(": HTTP 400: ", 1)[1])
-    raise AssertionError(f"{collection} accepted:\n{text}")
+    raise AssertionError(f"{method} {path} accepted:\n{text}")
+
+
+def issues(refused):
+    return [(issue["location"], issue.get("rule")) for issue in refused["issues"]]
+
+
+def exported_definition():
+    """The instance's definition as YAML, as the reader exports it in Step 8."""
+    url = f"http://127.0.0.1:{os.environ['SERVER_PORT']}/api/v1/instances/{demo.INSTANCE}/definition"
+    request = urllib.request.Request(url, headers={"Accept": "application/yaml"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return response.read().decode()
+
+
+def edit(text, old, new):
+    """Make the same text edit as the reader in Step 8."""
+    if text.count(old) != 1:
+        raise AssertionError(f"Expected exactly one {old!r} in:\n{text}")
+    return text.replace(old, new)
+
+
+def converged():
+    runtime = demo.api("runtime")
+    components = [item for item in runtime["components"] if not item.get("owner")]
+    return runtime["converged"] and all(item["status"] == "Running" for item in components) and runtime
 
 
 def free_ports():
@@ -294,16 +319,6 @@ def main():
         passed("step 6: two active/idle cycles with the 20-second timer")
 
         add("sources", "location-tracker")
-        # As a durable query, the join is refused before anything is stored: the
-        # HTTP Source cannot replay what the join would miss across a restart.
-        revision = demo.api("runtime")["revision"]
-        body = (demo.TUTORIAL / "configs/messages-with-location.yaml").read_text()
-        durable = body.replace("storage: memory\n", "")
-        assert durable != body
-        refused = refusal("queries", durable)
-        assert [(issue["location"], issue.get("rule")) for issue in refused["issues"]] == [
-            ("transformers.messages-with-location.inputs[1].from", "M1.a")], refused
-        assert demo.api("runtime")["revision"] == revision, "a refused change was stored"
         add("queries", "messages-with-location")
         assert not demo.snapshot("messages-with-location"), "Join has rows before any location"
         demo.push(json.loads((demo.TUTORIAL / "configs/locations.json").read_text()))
@@ -330,12 +345,63 @@ def main():
         assert "  all-messages -> messages-with-location\n" in view + "\n", view
         passed("step 7: HTTP and PostgreSQL changes both propagate through the chained join")
 
+        before = demo.api("runtime")
+        ids = {item["name"]: item["id"] for item in before["components"] if not item.get("owner")}
+        exported = exported_definition()
+        (directory / "definition.yaml").write_text(exported)
+        durable = edit(exported, "version: 1\n",
+                       "version: 1\ndefaults:\n  storage:\n    transformers: durable\n")
+        # A durable join is refused before anything is stored: the HTTP Source
+        # cannot replay what the join would miss across a restart.
+        for method, path in (("POST", "definition/preview"), ("PUT", "definition")):
+            refused = refusal(path, durable, method)
+            assert issues(refused) == [
+                ("transformers.messages-with-location.inputs[1].from", "M1.a")], refused
+        assert demo.api("runtime")["revision"] == before["revision"], "a refused change was stored"
+        durable = edit(durable, "  messages-with-location:\n",
+                       "  messages-with-location:\n    storage: memory\n")
+        (directory / "definition.yaml").write_text(durable)
+        preview = demo.api("definition/preview", method="POST", yaml=durable)
+        plans = {op["after"]["name"]: (op["plan"]["mode"], op["plan"]["data"])
+                 for op in preview["operations"] if "plan" in op}
+        queries = ("all-messages", "hello-world-senders", "message-counts", "inactive-senders",
+                   "messages-with-location")
+        assert plans == {name: ("recreate", "rebootstrap") for name in queries}, plans
+        assert demo.api("runtime")["revision"] == before["revision"], "a preview was stored"
+        applied = demo.api("definition", method="PUT", yaml=durable)
+        assert applied["change"]["revision"] == before["revision"] + 1, applied["change"]["revision"]
+        after = wait_for("the moved queries running", converged)
+        assert {item["name"]: item["id"] for item in after["components"]
+                if not item.get("owner")} == ids, "a component's ID changed"
+        exported = exported_definition()
+        assert "defaults:\n  storage:\n    transformers: durable\n" in exported, exported
+        wait_for("rebuilt filter", lambda: selected("hello-world-senders", Sender="Alice")
+                 and selected("hello-world-senders", Sender="Brian Kernighan"))
+        assert not demo.snapshot("messages-with-location"), "The rebuilt in-memory join kept HTTP data"
+        demo.sql("""INSERT INTO "Message" ("From","Message") VALUES ('Frank','Hello World');""")
+        wait_for("Frank after the move", lambda: selected("hello-world-senders", Sender="Frank"))
+        wait_for("Log Reaction prints Frank", lambda: '"Sender":"Frank"}' in (directory / "server.log").read_text())
+        senders = {"Alice", "Antoninus", "Bob", "Brian Kernighan", "Buzz Lightyear", "Carol", "David", "Frank"}
+        saved = wait_for("every sender inactive after the move", lambda: (
+            rows := demo.snapshot("inactive-senders")) and {row["MessageFrom"] for row in rows} == senders
+            and rows, 60)
+        demo.push(json.loads((demo.TUTORIAL / "configs/locations.json").read_text()))
+        wait_for("locations sent again", lambda: selected("messages-with-location", Sender="Brian Kernighan",
+                                                         Location="Building A, Floor 3"))
+        passed("step 8: the durable join refused; the running queries moved to the durable store, same IDs")
+
         stop(server)
         server = None
         demo.sql("""INSERT INTO "Message" ("From","Message") VALUES ('Dana','Hello World');""")
         server = launch("restart.log")
+        # Resumed, not rebuilt: a rebuilt query would record the start time and
+        # list nobody for 20 seconds.
+        wait_for("inactivity kept across the restart", lambda: (
+            rows := demo.snapshot("inactive-senders")) and all(row in rows for row in saved), 10)
         wait_for("offline message applied", lambda: selected("hello-world-senders", Sender="Dana"))
-        wait_for("count includes Dana", lambda: selected("message-counts", MessageText="Hello World", Count=3))
+        wait_for("count includes Dana", lambda: selected("message-counts", MessageText="Hello World", Count=4))
+        restarted = (directory / "restart.log").read_text()
+        assert '"Sender":"Dana"}' in restarted and '"Sender":"Alice"}' not in restarted, restarted
         assert not demo.snapshot("messages-with-location")
         location("carol", "Carol", "Home Office")
         wait_for("HTTP location resent", lambda: selected("messages-with-location", Sender="Carol",
