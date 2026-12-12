@@ -38,6 +38,8 @@ instances:
       version: 1
       instance:
         id: high-risk-containers-server
+        # The `devops` source below keeps its own fixed `id`.
+        allowExternalComponentIds: true
 
       # The PostgreSQL source keeps its position in its replication slot here
       # (RocksDB, under .runtime/data).
@@ -54,6 +56,10 @@ instances:
         # PostgreSQL source: the list of high risk image tags.
         devops:
           kind: drasi.postgres/changes
+          # The source keeps its position in the durable store, and names its
+          # replication slot, by its ID. A fixed ID lets it find both again
+          # after a restart; without one, each start would give it a new ID.
+          id: 206b680d-d76b-430e-a95d-902008d63efa
           storage: durable
           bootstrap:
             provider: devops-bootstrap

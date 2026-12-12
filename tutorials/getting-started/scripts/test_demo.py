@@ -16,6 +16,9 @@ import yaml
 
 import demo
 
+# Every configuration keeps the instance's configuration under the run's data/.
+STORE = {"kind": "redb", "path": "./data/configuration.redb", "keyFile": "./data/configuration.key"}
+
 
 class TutorialTests(unittest.TestCase):
     def setUp(self):
@@ -39,9 +42,13 @@ class TutorialTests(unittest.TestCase):
             self.assertEqual(config["host"], "127.0.0.1")
             self.assertNotIn("plugins", config)
             entry, = config["instances"]
+            # The Source's durable data is keyed by its ID, which the
+            # configuration store keeps across restarts.
+            self.assertEqual(entry["configurationStore"], STORE)
             definition = entry["definition"]
             self.assertEqual(definition["instance"]["id"], demo.INSTANCE)
-            self.assertNotIn("defaults", definition)
+            # Every query keeps its indexes in the durable store from Step 3 on.
+            self.assertEqual(definition["defaults"], {"storage": {"transformers": "durable"}})
             queries = definition["transformers"]
             self.assertEqual(list(queries), expected[:step - 2])
             for name, query in previous.items():
@@ -61,8 +68,9 @@ class TutorialTests(unittest.TestCase):
         self.assertEqual(body.pop("name"), "log-reaction")
         self.assertEqual(body, reaction)
         complete = yaml.safe_load((demo.TUTORIAL / "server-config.yaml").read_text())
+        self.assertEqual(complete["instances"][0]["configurationStore"], STORE)
         definition = complete["instances"][0]["definition"]
-        # Step 8: durable query storage, except the join fed by the HTTP Source.
+        # Durable query storage, except the join fed by the HTTP Source.
         self.assertEqual(definition["defaults"], {"storage": {"transformers": "durable"}})
         queries = definition["transformers"]
         self.assertEqual(list(queries), expected + ["messages-with-location"])
@@ -70,8 +78,7 @@ class TutorialTests(unittest.TestCase):
                          {name: None for name in expected} | {"messages-with-location": "memory"})
         for name, query in previous.items():
             self.assertEqual(queries[name], query)
-        join = dict(queries["messages-with-location"])
-        join.pop("storage")
+        join = queries["messages-with-location"]
         body = yaml.safe_load((demo.TUTORIAL / "configs/messages-with-location.yaml").read_text())
         self.assertEqual(body.pop("name"), "messages-with-location")
         self.assertEqual(body, join)

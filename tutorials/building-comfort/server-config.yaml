@@ -35,7 +35,16 @@ enableUi: false
 autoInstallPlugins: false
 
 instances:
-  - definition:
+  # Server keeps the instance's configuration, with the ID it gives each
+  # component, in this store (under .runtime/data). The durable store's data
+  # is keyed by those IDs, so after a restart every component finds its saved
+  # state again. This file seeds the store on the first start; after that,
+  # change the instance through the API (or start again from a new store).
+  - configurationStore:
+      kind: redb
+      path: ./data/configuration.redb
+      keyFile: ./data/configuration.key
+    definition:
       version: 1
       instance:
         id: building-comfort-server

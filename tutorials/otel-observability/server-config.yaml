@@ -48,6 +48,8 @@ instances:
       version: 1
       instance:
         id: otel-observability-server
+        # The `slo` source below keeps its own fixed `id`.
+        allowExternalComponentIds: true
         telemetry:
           profile: basic
 
@@ -65,6 +67,10 @@ instances:
       sources:
         slo:
           kind: drasi.postgres/changes
+          # The source keeps its position in the durable store, and names its
+          # replication slot, by its ID. A fixed ID lets it find both again
+          # after a restart; without one, each start would give it a new ID.
+          id: 513a4bc8-18b9-402c-97d2-15af3648c904
           storage: durable
           bootstrap:
             provider: slo-bootstrap

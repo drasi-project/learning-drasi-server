@@ -147,13 +147,16 @@ class Stream:
                 json.dumps(self.received, indent=2) + "\n")
 
 
-def edit_working_config(old, new):
-    """Make the same text edit as the reader in Step 8."""
-    path = demo.state() / "getting-started.yaml"
-    text = path.read_text()
-    if text.count(old) != 1:
-        raise AssertionError(f"Expected exactly one {old!r} in {path}")
-    path.write_text(text.replace(old, new))
+def refusal(collection, text):
+    """POST the YAML `text` and return the Server's 400 refusal body; fail if accepted."""
+    try:
+        demo.api(collection, method="POST", yaml=text)
+    except RuntimeError as error:
+        message = str(error)
+        if ": HTTP 400: " not in message:
+            raise
+        return json.loads(message.split(": HTTP 400: ", 1)[1])
+    raise AssertionError(f"{collection} accepted:\n{text}")
 
 
 def free_ports():
@@ -291,6 +294,16 @@ def main():
         passed("step 6: two active/idle cycles with the 20-second timer")
 
         add("sources", "location-tracker")
+        # As a durable query, the join is refused before anything is stored: the
+        # HTTP Source cannot replay what the join would miss across a restart.
+        revision = demo.api("runtime")["revision"]
+        body = (demo.TUTORIAL / "configs/messages-with-location.yaml").read_text()
+        durable = body.replace("storage: memory\n", "")
+        assert durable != body
+        refused = refusal("queries", durable)
+        assert [(issue["location"], issue.get("rule")) for issue in refused["issues"]] == [
+            ("transformers.messages-with-location.inputs[1].from", "M1.a")], refused
+        assert demo.api("runtime")["revision"] == revision, "a refused change was stored"
         add("queries", "messages-with-location")
         assert not demo.snapshot("messages-with-location"), "Join has rows before any location"
         demo.push(json.loads((demo.TUTORIAL / "configs/locations.json").read_text()))
@@ -316,18 +329,6 @@ def main():
         assert "  location-tracker -> messages-with-location\n" in view + "\n", view
         assert "  all-messages -> messages-with-location\n" in view + "\n", view
         passed("step 7: HTTP and PostgreSQL changes both propagate through the chained join")
-
-        stop(server)
-        server = None
-        edit_working_config("    instance:\n      id: getting-started-server\n",
-                            "    instance:\n      id: getting-started-server\n"
-                            "    defaults:\n      storage:\n        transformers: durable\n")
-        edit_working_config("      messages-with-location:\n",
-                            "      messages-with-location:\n        storage: memory\n")
-        server = launch("durable.log")
-        wait_for("durable queries running", lambda: selected("hello-world-senders", Sender="Alice"))
-        assert not demo.snapshot("messages-with-location"), "The in-memory join kept HTTP data"
-        passed("step 8: durable query storage, with the HTTP-fed join in memory")
 
         stop(server)
         server = None

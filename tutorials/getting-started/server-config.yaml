@@ -1,6 +1,6 @@
 # Copyright 2026 The Drasi Authors.
 # Licensed under the Apache License, Version 2.0.
-# Completed walkthrough reference (end of Step 8). Begin the tutorial with step 3 instead.
+# Completed walkthrough reference (end of Step 7; Step 8 changes no configuration). Begin the tutorial with step 3 instead.
 apiVersion: drasi.io/v1
 host: 127.0.0.1
 port: ${SERVER_PORT:-8180}
@@ -9,7 +9,16 @@ persistConfig: true
 enableUi: false
 autoInstallPlugins: false
 instances:
-  - definition:
+  # Server keeps the instance's configuration, with the ID it gives each
+  # component, in this store on disk (under the run directory's data/). The
+  # durable store's data is keyed by those IDs, so after a restart the Source
+  # finds its position again. This file seeds the store on the first start;
+  # after that, change the instance through the API.
+  - configurationStore:
+      kind: redb
+      path: ./data/configuration.redb
+      keyFile: ./data/configuration.key
+    definition:
       version: 1
       instance:
         id: getting-started-server
@@ -19,7 +28,8 @@ instances:
           transformers: durable
       storage:
         # A durable store on disk (RocksDB, under the run directory's data/).
-        # The PostgreSQL Source keeps its position in the change stream here.
+        # The PostgreSQL Source keeps its position in the change stream here,
+        # and the queries their indexes.
         durable:
           kind: drasi.rocksdb/indexes
           config:

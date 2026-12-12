@@ -378,7 +378,11 @@ current results. This initial load is called **bootstrap**. Because the
 definition gives every query the `durable` store (`defaults.storage`), each
 query also keeps its indexes, its results, and its position in its inputs on
 disk, under `.runtime/data/`. The source keeps its position in its replication
-slot in the same store.
+slot in the same store. That data is kept under each component's ID, and the
+instance's `configurationStore` keeps the configuration, with those IDs, in
+`.runtime/data/` too, so every component finds its saved state after a
+restart. Server refuses durable state without it: each start would give the
+components new IDs.
 
 Try it. Break two rooms so that every kind of alert is active:
 
@@ -405,7 +409,8 @@ The dashboard reads each query's current results when it connects, so it is
 correct after the restart. The log reaction is different: it prints only the
 changes it receives while it runs, and it did not print the alerts that changed
 while Server was stopped. Neither reaction is an alert history. API changes
-are not saved by this configuration (`persistConfig: false`).
+are kept in the configuration store across restarts, but not written to
+`server-config.yaml` (`persistConfig: false`).
 
 Reset all rooms when you are done: `python3 scripts/demo.py reset-room`.
 
@@ -767,4 +772,4 @@ builds and the build record remain available for another run.
 - **Bootstrap and live changes** establish the current picture and keep it current. With durable storage (`defaults.storage`), a restart resumes from the saved position instead of bootstrapping again; it still does not replay every alert transition to the reactions.
 - **Graph inspection** (`python3 scripts/demo.py graph`) shows every component, its status, and the connections between them.
 
-From here, try editing the comfort formula in `server-config.yaml`, adding a new alert query (and adding it to the `dashboard` reaction's `inputs` and the page's `outputs`), or pointing the queries at your own data.
+From here, try editing the comfort formula, adding a new alert query (and adding it to the `dashboard` reaction's `inputs` and the page's `outputs`), or pointing the queries at your own data. After the first start the configuration store holds the instance's configuration, so make such changes through the API: export the definition (`GET .../definition` with `Accept: application/yaml`), edit it, and apply it with `PUT .../definition`. `server-config.yaml` seeds only a new configuration store, for example after `python3 scripts/demo.py cleanup --volumes`.

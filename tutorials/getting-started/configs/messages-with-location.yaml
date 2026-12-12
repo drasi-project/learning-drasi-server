@@ -3,6 +3,9 @@
 name: messages-with-location
 kind: drasi.query/indexed
 inputs: [all-messages, location-tracker]
+# The HTTP Source cannot replay missed changes, so this query keeps its
+# indexes in memory and rebuilds them at every start.
+storage: memory
 config:
   query: |
     MATCH (m:Message)-[:FROM_USER]->(u:UserLocation)

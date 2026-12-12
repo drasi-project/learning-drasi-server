@@ -28,7 +28,7 @@ code to write.
 | [5. Count messages](#phase-3) | Add `message-counts` and stream its changes through SSE |
 | [6. Detect inactivity](#phase-4) | Watch `inactive-senders` change without new database writes |
 | [7. Join locations](#phase-5) | Join the message feed with live HTTP location updates |
-| [8. Keep query state](#phase-6) | Store query indexes on disk so a restart resumes instead of rebuilding |
+| [8. Keep query state](#phase-6) | Restart Server and see the queries resume from their saved state instead of rebuilding |
 
 **One graph definition describes the whole instance.** Drasi Server hosts
 DrasiLib instances, and each instance is described by one *graph definition*:
@@ -168,10 +168,17 @@ Source `my-postgres`, its bootstrap provider, one query and `log-reaction`:
 
 ```yaml
 instances:
-  - definition:
+  - configurationStore:
+      kind: redb
+      path: ./data/configuration.redb
+      keyFile: ./data/configuration.key
+    definition:
       version: 1
       instance:
         id: getting-started-server
+      defaults:
+        storage:
+          transformers: durable
       storage:
         durable:
           kind: drasi.rocksdb/indexes
@@ -232,6 +239,19 @@ store, RocksDB files under `data/durable` in the run directory, so it never
 misses a change while Server is stopped. `coordinatedSnapshot: true` lets every
 new reader start from a consistent snapshot while the Source keeps streaming.
 
+`defaults` gives every transformer, that is every query, the same `durable`
+store: each query keeps its indexes, its current results and its position in
+each input there, so a restart resumes it instead of rebuilding it (Step 8).
+
+The durable store keeps each component's data under the component's ID, which
+Server gives each component. `configurationStore` keeps the instance's
+configuration, with those IDs, in a file under `data/` in the run directory, so
+the Source and the queries have the same IDs, and find their data, after a
+restart. Server
+checks this before it stores anything: without a configuration store it
+refuses a component that keeps data in a durable store, because the component
+would get a new ID at every start and never find that data again.
+
 `all-messages` is a GQL query. `MATCH` selects every `Message` node and
 `RETURN` projects three fields. There is no filter, so its result set is every
 message, kept current. A relational row is represented as a graph node; you can
@@ -249,10 +269,12 @@ python3 scripts/demo.py start
 ```
 
 On first start this copies the step-3 configuration to
-`.runtime/getting-started-cg/getting-started.yaml`. Subsequent starts retain
-that working copy. API changes are written back to it because
-`persistConfig: true`; the checked-in reference configurations are never
-modified.
+`.runtime/getting-started-cg/getting-started.yaml`, and Server seeds the
+instance's configuration store from its definition. From then on the store
+holds the configuration: you change the instance through the API, and later
+starts continue from what the store holds. API changes are also written back to
+the working copy because `persistConfig: true`; the checked-in reference
+configurations are never modified.
 
 Server loads only the local hash-checked plugin directory.
 `autoInstallPlugins: false` stops Server from downloading plugins. `--skip-verification`
@@ -686,6 +708,7 @@ The join query reads the message **query output** and the new **Source output**
 name: messages-with-location
 kind: drasi.query/indexed
 inputs: [all-messages, location-tracker]
+storage: memory
 config:
   query: |
     MATCH (m:Message)-[:FROM_USER]->(u:UserLocation)
@@ -704,6 +727,19 @@ config:
 `UserLocation.name` values. No relationship is written back to either system.
 Both inputs publish the same kind of graph changes, so a result node from
 `all-messages` joins just like a node from a Source.
+
+The join keeps its indexes in `memory`, not in the `durable` store the other
+queries use. A durable query has to be able to ask each input, after a
+restart, for the changes it missed while Server was stopped. PostgreSQL can:
+the Source's replication slot keeps each change until Drasi confirms it, and
+the queries that read `all-messages` can ask that query. The HTTP Source
+cannot: it only sees the requests sent to it while it runs, and numbers its
+changes again in each process. Server checks this before it stores anything.
+Try it: post the join without `storage: memory`, and Server refuses it and
+changes nothing; the response's `issues` name the field,
+`transformers.messages-with-location.inputs[1].from`, and the rule, `M1.a`:
+the durable query requires `restartableOutput` of `location-tracker`, which
+provides none. With `storage: memory` the join is accepted:
 
 ```bash
 curl --fail-with-body -X POST http://127.0.0.1:8180/api/v1/instances/getting-started-server/queries \
@@ -801,57 +837,17 @@ beside `all-messages -> messages-with-location`.
 
 ## Step 8 of 8: Keep Query State Across Restarts {#phase-6}
 
-So far every query keeps its indexes, the data it needs to update its results,
-in memory. Stopping Server discards them, and the next start rebuilds every
-query by reading all of its input rows again. With **durable storage**, each
-query keeps its indexes, its current results, and its position in each input's
-change stream in a durable store. A restart then resumes from that position:
-the query applies only the changes it has not seen.
-
-### Turn on durable storage
-
-Stop the SSE CLI if it is running, then stop Server with **Ctrl+C in
-Terminal 1**. Server wrote every change you made through the API to its
-working configuration, `.runtime/getting-started-cg/getting-started.yaml` (the
-directory name is your `DRASI_RUN_ID`), as an exported definition: its keys are
-sorted and comments are not kept. Open that file and add `defaults` below the
-instance settings, so every transformer keeps its state in the `durable` store
-the Source already uses:
-
-```yaml
-    instance:
-      id: getting-started-server
-    defaults:
-      storage:
-        transformers: durable
-```
-
-One query must stay in memory. A durable query has to be able to ask its
-inputs for the changes it missed while Server was stopped. PostgreSQL can: the
-Source's replication slot keeps each change until Drasi confirms it, and the
-queries that read `all-messages` can ask that query. The HTTP Source
-`location-tracker` cannot: it only sees the requests sent to it while it runs.
-A durable `messages-with-location` fails at the first location it receives,
-with `persistent graph processing cannot recover through volatile middleware`.
-Find `messages-with-location` under `transformers` and give it the store that
-always exists, `memory`:
-
-```yaml
-      messages-with-location:
-        storage: memory
-        config:
-          # ... keep the existing settings ...
-```
-
-Run `python3 scripts/demo.py start` again and wait for `READY`. Changing where
-a query keeps its state starts it again from empty, so each durable query reads
-its inputs once more; the four that do not depend on the HTTP Source now keep
-their state under `.runtime/<run-id>/data/durable`. The join keeps its state in
-memory, so it is empty: no component stored the HTTP locations.
+Since Step 3 every query except the join keeps its indexes, its current
+results, and its position in each input's change stream in the `durable`
+store, under `.runtime/<run-id>/data/durable`. Stopping Server keeps them. A
+restart then resumes each query from its position: the query applies only the
+changes it has not seen, instead of reading all of its input rows again. The
+join keeps its indexes in memory, so the next start rebuilds it.
 
 ### Change data while Server is stopped
 
-Stop Server with Ctrl+C. While it is stopped, insert a message in Terminal 2:
+Stop the SSE CLI if it is running, then stop Server with **Ctrl+C in
+Terminal 1**. While it is stopped, insert a message in Terminal 2:
 
 ```bash
 python3 scripts/demo.py sql <<'SQL'
@@ -875,9 +871,9 @@ The in-memory join starts empty after every restart. Send the locations again
 (`python3 scripts/demo.py locations`) to see the joined rows return; Brian is
 back at `Building A, Floor 3`, and Carol has no location until you send hers.
 
-`server-config.yaml` is the reference configuration for the end of this step:
-two Sources, five queries with durable storage except the in-memory join, and
-the Log Reaction.
+`server-config.yaml` is the reference configuration for the end of the
+walkthrough: two Sources, five queries with durable storage except the
+in-memory join, and the Log Reaction.
 
 ## Stop and Clean Up {#cleanup}
 
@@ -887,12 +883,12 @@ reaction. If the CLI was forcibly killed, list the instance's reactions
 somebody else's subscription.
 
 Stop Server with **Ctrl+C in Terminal 1**. The helper waits for that child
-process only. Run `python3 scripts/demo.py start` again to reuse the working
-configuration. Here is what each restart keeps:
+process only. Run `python3 scripts/demo.py start` again to continue from the
+stored configuration. Here is what each restart keeps:
 
 | State | Where it lives | After a restart |
 | --- | --- | --- |
-| Sources, queries, reactions | Working configuration (`persistConfig: true`) | Recreated as you last changed them |
+| Sources, queries, reactions, and their IDs | The configuration store, `.runtime/<run-id>/data/configuration.redb`; also written to the working configuration (`persistConfig: true`) | Recreated as you last changed them, with the same IDs |
 | Messages | The owned PostgreSQL volume | Unchanged; changes made while Server was stopped wait in the Source's replication slot |
 | The Source's position, durable query indexes and results | `.runtime/<run-id>/data/durable` | Restored; the Source and the queries resume from their saved positions |
 | In-memory query indexes | Server memory | Rebuilt from the inputs |
@@ -972,7 +968,8 @@ aggregations, time-based conditions, and a cross-source join. Along the way:
   changes; an SSE Reaction serves a query's current rows and then its changes.
 - Durable storage lets queries resume after a restart. A durable query needs
   inputs that can replay what it missed, and each query can choose memory
-  instead.
+  instead. Server checks such requirements before it stores a change, and
+  names the field and the rule of each one a change does not meet.
 
 For another scenario, keep the same approach: establish the input data,
 project a useful shared result, add focused queries, then attach reactions
