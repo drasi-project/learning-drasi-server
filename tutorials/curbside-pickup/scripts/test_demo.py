@@ -102,44 +102,49 @@ class DemoTests(unittest.TestCase):
                 self.assertNotIn("DROP TABLE", call.args[0])
                 self.assertNotIn("INSERT INTO", call.args[0])
 
+    def runtime(self, **changes):
+        return {"success": True, "data": dict({
+            "instanceId": demo.INSTANCE, "running": True, "revision": 1,
+            "components": [{"name": name, "status": "Running"} for name in demo.COMPONENTS],
+        }, **changes)}
+
     def test_wrong_runtime_is_not_ready(self):
-        with patch.object(demo, "get_json", return_value={
-            "success": True, "data": {
-                "instanceId": "another-instance", "runtime": "computationGraph", "running": True,
-            },
-        }):
+        with patch.object(demo, "get_json", return_value=self.runtime(instanceId="another-instance")):
             with self.assertRaisesRegex(RuntimeError, "this instance"):
                 demo.check()
 
     def test_all_components_and_console_must_be_ready(self):
-        proof = {"success": True, "data": {
-            "instanceId": demo.INSTANCE, "runtime": "computationGraph", "running": True,
-        }}
-        responses = [proof]
-        for identifiers in (("retail-ops", "physical-ops"), demo.QUERIES, ("curbside-dashboard",)):
-            responses.append({"success": True, "data": [
-                {
-                    "id": demo.component_id(name),
-                    "name": name,
-                    "status": "Running",
-                }
-                for name in identifiers
-            ]})
-        responses.extend([[{"id": "curbside-pickup"}], {"connecting": True}])
-        with patch.object(demo, "get_json", side_effect=responses):
+        missing = self.runtime()
+        missing["data"]["components"].pop()
+        with patch.object(demo, "get_json", return_value=missing):
+            with self.assertRaisesRegex(RuntimeError, "Missing components"):
+                demo.check()
+        with patch.object(demo, "get_json", side_effect=[self.runtime(), {"connecting": True}]):
             with self.assertRaisesRegex(RuntimeError, "not connected"):
                 demo.check()
+        console = {"orders": [], "vehicles": [], "log": []}
+        with patch.object(demo, "get_json", side_effect=[self.runtime(), console]):
+            self.assertEqual(set(demo.check()["components"]), demo.COMPONENTS)
 
     def test_join_fans_out_and_timer_can_cancel(self):
-        config = (demo.TUTORIAL / "server-config.yaml").read_text()
-        self.assertEqual(config.count("        joins:"), 1)
-        self.assertEqual(config.count("component: pickup-state"), 2)
-        self.assertIn("label: Pickup", config)
-        self.assertNotIn("nodes: [Pickup]", config)
-        self.assertIn("p.orderStatus <> 'ready' AND p.vehicleLocation = 'Curbside'", config)
-        self.assertIn("autoInstallPlugins: false", config)
-        self.assertNotIn("ref: source/", config)
-        self.assertIn("    persistIndex: true\n", config)
+        import yaml
+        config = yaml.safe_load((demo.TUTORIAL / "server-config.yaml").read_text())
+        self.assertFalse(config["autoInstallPlugins"])
+        self.assertNotIn("plugins", config)
+        definition = config["instances"][0]["definition"]
+        self.assertEqual(definition["defaults"], {"storage": {"transformers": "durable"}})
+        queries = definition["transformers"]
+        self.assertEqual(set(queries), set(demo.QUERIES))
+        self.assertEqual([name for name, query in queries.items() if "joins" in query["config"]],
+                         ["pickup-state"])
+        self.assertEqual(queries["pickup-state"]["config"]["result"], {"label": "Pickup"})
+        for name in ("delivery", "delay"):
+            self.assertEqual(queries[name]["inputs"], ["pickup-state"])
+        self.assertIn("p.orderStatus <> 'ready' AND p.vehicleLocation = 'Curbside'",
+                      queries["delay"]["config"]["query"])
+        self.assertEqual(definition["reactions"]["dashboard"]["inputs"], list(demo.PANELS))
+        self.assertEqual(demo.COMPONENTS, {*definition["sources"], *queries,
+                                           *definition["reactions"]})
 
 
 if __name__ == "__main__":

@@ -1,90 +1,80 @@
 # Copyright 2026 The Drasi Authors. Licensed under the Apache License, Version 2.0.
 # Run sections in walkthrough order. Change ports here if you changed .env.
+# Query results are not read here: they leave the graph only through
+# reactions (python3 scripts/demo.py results <query>, stream <query>).
 @baseUrl = http://127.0.0.1:8180
 @instance = getting-started-server
 @api = {{baseUrl}}/api/v1/instances/{{instance}}
-@locations = http://127.0.0.1:8182/sources/9b42f663-9f3d-4655-9843-47120021c01d/events
 
-### Exact runtime readiness
+### The instance, its revision and each component's status
 GET {{api}}/runtime
 
+### The instance's definition, as YAML
+GET {{api}}/definition
+Accept: application/yaml
+
 ### Source status
-GET {{api}}/sources/7d38f9ea-27f0-4a2d-830c-da910ed68b6b
+GET {{api}}/sources/my-postgres/status
 
-### Step 3: first result set
-GET {{api}}/queries/67ff1d64-e938-4a9b-b80e-074666bdef95/results
-
-### Step 4: consume the all-messages query output
+### Step 4: a query that reads the all-messages query
 POST {{api}}/queries
-Content-Type: application/json
+Content-Type: application/yaml
 
-< ./configs/hello-world-senders.json
+< ./configs/hello-world-senders.yaml
 
-### Replace the Log reaction to subscribe to both queries
-PUT {{api}}/reactions/92e8fa7a-bd91-46a3-95ff-8c364677f077
-Content-Type: application/json
+### A reaction's inputs cannot change in place: remove the Log Reaction...
+DELETE {{api}}/reactions/log-reaction
 
-{"kind":"log","id":"92e8fa7a-bd91-46a3-95ff-8c364677f077","name":"log-reaction","queries":[{"id":"67ff1d64-e938-4a9b-b80e-074666bdef95"},{"id":"420bc6f5-d87a-4f99-9c79-7f88a7f0a88e"}],"autoStart":true}
+### ...and add it again, reading both queries
+POST {{api}}/reactions
+Content-Type: application/yaml
 
-### Filtered result set
-GET {{api}}/queries/420bc6f5-d87a-4f99-9c79-7f88a7f0a88e/results
-
-### The running graph: components, lifecycle, and connections
-GET {{api}}/computation
+< ./configs/log-reaction.yaml
 
 ### Step 5: aggregation
 POST {{api}}/queries
-Content-Type: application/json
+Content-Type: application/yaml
 
-< ./configs/message-counts.json
-
-### Aggregated result set
-GET {{api}}/queries/ac1a10bb-59c8-4572-9bf7-c610f166c19d/results
-
-### Snapshot, then live changes (SSE; stop the request to disconnect)
-GET {{api}}/queries/ac1a10bb-59c8-4572-9bf7-c610f166c19d/attach
-Accept: text/event-stream
+< ./configs/message-counts.yaml
 
 ### Step 6: source-based change timestamps
 POST {{api}}/queries
-Content-Type: application/json
+Content-Type: application/yaml
 
-< ./configs/inactive-senders.json
+< ./configs/inactive-senders.yaml
 
-### Inactive senders
-GET {{api}}/queries/193fae0b-7cc9-4cfc-bc87-1672662fa02c/results
-
-### Step 7: locations source (relative to Server's .runtime/<run-id> working directory)
+### Step 7: the HTTP Source for locations
 POST {{api}}/sources
-Content-Type: application/json
+Content-Type: application/yaml
 
-{
-  "kind":"http", "id":"9b42f663-9f3d-4655-9843-47120021c01d",
-  "name":"location-tracker", "autoStart":true,
-  "host":"127.0.0.1", "port":8182,
-  "bootstrapProvider":{"kind":"scriptfile","filePaths":["../../locations.jsonl"]}
-}
+< ./configs/location-tracker.yaml
 
 ### Join the query output with location data
 POST {{api}}/queries
+Content-Type: application/yaml
+
+< ./configs/messages-with-location.yaml
+
+### Send the four initial locations through the Server to the HTTP Source
+POST {{api}}/sources/location-tracker/push
 Content-Type: application/json
 
-< ./configs/messages-with-location.json
-
-### Joined current result set
-GET {{api}}/queries/1261cc70-9cbe-47b9-8ab3-eada717ac2b3/results
+< ./configs/locations.json
 
 ### Move Brian
-POST {{locations}}
+POST {{api}}/sources/location-tracker/push
 Content-Type: application/json
 
 {"operation":"update","element":{"type":"node","id":"brian","labels":["UserLocation"],"properties":{"name":"Brian Kernighan","location":"Conference Room B","status":"away"}}}
 
 ### After inserting Carol's message in PostgreSQL, add her location
-POST {{locations}}
+POST {{api}}/sources/location-tracker/push
 Content-Type: application/json
 
 {"operation":"insert","element":{"type":"node","id":"carol","labels":["UserLocation"],"properties":{"name":"Carol","location":"Home Office","status":"online"}}}
+
+### The recorded configuration changes after revision 1
+GET {{api}}/changes?after=1
 
 ### List reactions (confirm the CLI removes its own temporary reaction on exit)
 GET {{api}}/reactions

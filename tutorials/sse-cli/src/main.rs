@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Drasi SSE CLI - stream query change events from a Drasi Server.
+//! Drasi SSE CLI - watch a query's results through an SSE reaction.
 //!
-//! Creates an SSE Reaction on the server, consumes the event stream, and
-//! cleans up the reaction on exit; attaches to a query through the Server
-//! API; or observes an existing SSE endpoint.
+//! Creates a temporary SSE reaction that reads the query, prints the query's
+//! current rows (the reaction's snapshot) and then every change, and deletes
+//! the reaction on exit; or observes an existing SSE endpoint.
 
 mod sse;
 
@@ -26,12 +26,11 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Stream SSE events from a Drasi Server query.
+/// Watch a Drasi Server query through an SSE reaction.
 ///
-/// By default, creates a temporary SSE Reaction subscribed to the specified
-/// query, streams events to stdout, and deletes the reaction on Ctrl-C.
-/// With --attach, reads the query's current rows and then its live changes
-/// through the Server API, without creating a reaction.
+/// By default, adds a temporary SSE reaction that reads the query, prints the
+/// query's current rows and then each change, and removes the reaction on
+/// Ctrl-C. With --snapshot, prints the current rows and exits.
 #[derive(Parser, Debug)]
 #[command(name = "drasi-sse-cli", version, about, long_about = None)]
 struct Args {
@@ -53,14 +52,13 @@ struct Args {
     )]
     instance: Option<String>,
 
-    /// Query name or UUID to subscribe to
+    /// Name of the query to read
     #[arg(short, long, env = "DRASI_QUERY", required_unless_present = "sse_url")]
     query: Option<String>,
 
-    /// Attach to the query through the Server API: print its current rows,
-    /// then its live changes, without creating a reaction
-    #[arg(long, conflicts_with_all = ["sse_url", "sse_port", "sse_host"])]
-    attach: bool,
+    /// Print the query's current rows and exit, instead of following changes
+    #[arg(long, conflicts_with = "sse_url")]
+    snapshot: bool,
 
     /// Observe an existing SSE endpoint without creating or deleting a reaction
     #[arg(long, conflicts_with_all = ["server", "instance", "query", "sse_port", "sse_host"])]
@@ -74,11 +72,12 @@ struct Args {
     #[arg(short, long)]
     log_file: Option<PathBuf>,
 
-    /// Port for the SSE Reaction HTTP server
+    /// Port for the SSE reaction's HTTP listener
     #[arg(short = 'p', long, default_value_t = 8090, value_parser = clap::value_parser!(u16).range(1..))]
     sse_port: u16,
 
-    /// Reaction bind address; use 0.0.0.0 only for intentional remote access
+    /// Reaction bind address; any address but loopback needs the reaction's
+    /// authentication, which this CLI does not configure
     #[arg(long, default_value = "127.0.0.1")]
     sse_host: std::net::IpAddr,
 }
@@ -128,24 +127,20 @@ fn reaction_api_url(
     }
 }
 
-/// The Server API stream that starts with a `snapshot` event of the query's
-/// current rows and continues with its result changes.
-fn query_attach_url(server: &str, instance: &str, query: &str) -> Result<reqwest::Url, String> {
-    if query.is_empty() || matches!(query, "." | "..") {
-        return Err("A valid query name or UUID is required".into());
-    }
-    instance_api_url(server, instance, &["queries", query, "attach"])
-}
-
-fn reaction_stream_url(server: &str, port: u16) -> Result<reqwest::Url, String> {
+/// The reaction's own listener, separate from the Server API: `segments`
+/// below its root (`events`, or `snapshot` and the query name).
+fn reaction_url(server: &str, port: u16, segments: &[&str]) -> Result<reqwest::Url, String> {
     let mut url = http_url(server)?;
-    // The reaction owns a plain HTTP listener, separate from the Server API.
+    // The reaction serves plain HTTP; the CLI does not configure its TLS.
     url.set_scheme("http")
         .map_err(|_| "Cannot use the server host for SSE".to_string())?;
     url.set_port(Some(port))
         .map_err(|_| "Cannot set the SSE port".to_string())?;
-    url.set_path("/events");
     url.set_query(None);
+    url.path_segments_mut()
+        .map_err(|_| "Server URL cannot be used as a base".to_string())?
+        .clear()
+        .extend(segments);
     Ok(url)
 }
 
@@ -157,44 +152,39 @@ async fn response_error(resp: reqwest::Response, operation: &str) -> String {
     }
 }
 
-fn reaction_config(
-    reaction_id: &str,
-    query_id: &str,
+/// The reaction's body for the Server's reactions collection: its name and
+/// its definition entry.
+fn reaction_entry(
+    reaction: &str,
+    query: &str,
     sse_port: u16,
     sse_host: std::net::IpAddr,
 ) -> serde_json::Value {
-    let query = match uuid::Uuid::parse_str(query_id) {
-        Ok(_) => serde_json::json!({ "id": query_id }),
-        Err(_) => serde_json::json!(query_id),
-    };
     serde_json::json!({
-        "kind": "sse",
-        "id": reaction_id,
-        "queries": [query],
-        "autoStart": true,
-        "host": sse_host.to_string(),
-        "port": sse_port,
-        "ssePath": "/events"
+        "name": reaction,
+        "kind": "drasi.network/sse-reaction",
+        "description": "Temporary reaction of drasi-sse-cli",
+        "inputs": [query],
+        "config": {
+            "host": sse_host.to_string(),
+            "port": sse_port,
+            "ssePath": "/events"
+        }
     })
 }
 
-/// Create the SSE Reaction on the Drasi Server.
+/// Add the SSE reaction to the instance.
 async fn create_reaction(
     client: &reqwest::Client,
     server: &str,
     instance: &str,
-    reaction_id: &str,
-    query_id: &str,
-    sse_port: u16,
-    sse_host: std::net::IpAddr,
+    body: &serde_json::Value,
 ) -> Result<(), String> {
     let url = reaction_api_url(server, instance, None)?;
-    let body = reaction_config(reaction_id, query_id, sse_port, sse_host);
-
     let resp = client
         .post(url)
-        .timeout(Duration::from_secs(30))
-        .json(&body)
+        .timeout(Duration::from_secs(60))
+        .json(body)
         .send()
         .await
         .map_err(|e| format!("Failed to contact Drasi Server: {e}"))?;
@@ -206,32 +196,60 @@ async fn create_reaction(
     }
 }
 
-/// Delete the SSE Reaction from the Drasi Server.
+/// Remove the SSE reaction from the instance.
 async fn delete_reaction(
     client: &reqwest::Client,
     server: &str,
     instance: &str,
-    reaction_id: &str,
+    reaction: &str,
 ) -> Result<(), String> {
-    let url = reaction_api_url(server, instance, Some(reaction_id))?;
+    let url = reaction_api_url(server, instance, Some(reaction))?;
     let resp = client
         .delete(url)
-        .timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(60))
         .send()
         .await
-        .map_err(|error| format!("Failed to delete reaction '{reaction_id}': {error}"))?;
+        .map_err(|error| format!("Failed to delete reaction '{reaction}': {error}"))?;
     if resp.status().is_success() {
-        eprintln!("Reaction '{reaction_id}' deleted.");
+        eprintln!("Reaction '{reaction}' deleted.");
         Ok(())
     } else {
-        Err(response_error(resp, &format!("Failed to delete reaction '{reaction_id}'")).await)
+        Err(response_error(resp, &format!("Failed to delete reaction '{reaction}'")).await)
     }
 }
 
-/// Preserve the endpoint's JSON payload, without interpreting row identities or changes.
+/// Writes one JSON value, pretty-printed, to stdout and the log.
+fn write_json(
+    value: &serde_json::Value,
+    output: &mut impl Write,
+    log_file: &mut Option<impl Write>,
+) -> Result<(), String> {
+    let pretty = serde_json::to_string_pretty(value)
+        .map_err(|error| format!("Failed to format SSE JSON: {error}"))?;
+    writeln!(output, "{pretty}")
+        .and_then(|_| output.flush())
+        .map_err(|error| format!("Failed to write stdout: {error}"))?;
+    if let Some(file) = log_file.as_mut() {
+        writeln!(file, "{pretty}")
+            .and_then(|_| file.flush())
+            .map_err(|error| format!("Failed to write event log: {error}"))?;
+    }
+    Ok(())
+}
+
+/// The point a snapshot was read at: frames of `alias` up to `position`
+/// are already in it.
+struct Cut {
+    alias: String,
+    position: u64,
+}
+
+/// Preserve the endpoint's JSON payload, without interpreting it, except to
+/// skip heartbeats and frames a snapshot already contains.
 fn handle_event(
     data: &str,
     debug: bool,
+    cut: Option<&Cut>,
     output: &mut impl Write,
     log_file: &mut Option<impl Write>,
 ) -> Result<bool, String> {
@@ -247,34 +265,36 @@ fn handle_event(
         }
         return Ok(false);
     }
-    let pretty = serde_json::to_string_pretty(&value)
-        .map_err(|error| format!("Failed to format SSE JSON: {error}"))?;
-    writeln!(output, "{pretty}")
-        .and_then(|_| output.flush())
-        .map_err(|error| format!("Failed to write stdout: {error}"))?;
-    if let Some(file) = log_file.as_mut() {
-        writeln!(file, "{pretty}")
-            .and_then(|_| file.flush())
-            .map_err(|error| format!("Failed to write event log: {error}"))?;
+    if let Some(cut) = cut {
+        let alias = value
+            .pointer("/output/alias")
+            .and_then(|value| value.as_str());
+        let sequence = value.get("sequence").and_then(|value| value.as_u64());
+        if let (Some(alias), Some(sequence)) = (alias, sequence) {
+            if alias == cut.alias && sequence <= cut.position {
+                if debug {
+                    eprintln!("[skipped] sequence {sequence} is in the snapshot");
+                }
+                return Ok(false);
+            }
+        }
     }
+    write_json(&value, output, log_file)?;
     Ok(true)
 }
 
-/// Connect to the SSE endpoint and stream events until cancelled.
-async fn stream_events(
+/// Connects to an SSE endpoint, retrying refused connections: a reaction is
+/// acknowledged before its listener accepts them.
+async fn connect(
     client: &reqwest::Client,
-    sse_url: reqwest::Url,
-    debug: bool,
-    mut log_file: Option<std::fs::File>,
-) -> Result<(), String> {
-    // A newly created reaction is acknowledged before its endpoint listens,
-    // so connection refusals are retried until the deadline.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    url: &reqwest::Url,
+) -> Result<reqwest::Response, String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let resp = loop {
         let attempt = tokio::time::timeout_at(
             deadline,
             client
-                .get(sse_url.clone())
+                .get(url.clone())
                 .header(reqwest::header::ACCEPT, "text/event-stream")
                 .send(),
         )
@@ -288,7 +308,6 @@ async fn stream_events(
             Err(e) => return Err(format!("Failed to connect to SSE endpoint: {e}")),
         }
     };
-
     if !resp.status().is_success() {
         return Err(response_error(resp, "SSE endpoint refused the connection").await);
     }
@@ -306,35 +325,116 @@ async fn stream_events(
             "Expected text/event-stream, received '{content_type}'"
         ));
     }
+    eprintln!("Connected to SSE stream at {url}");
+    Ok(resp)
+}
 
-    eprintln!("Connected to SSE stream at {sse_url}");
+/// Reads the reaction's snapshot of `alias`: a JSON array of `ADD` changes,
+/// and the position of the output it was read at. Waits while the reaction
+/// or the query is not ready yet.
+async fn read_snapshot(
+    client: &reqwest::Client,
+    url: &reqwest::Url,
+    alias: &str,
+) -> Result<(serde_json::Value, Cut), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let attempt = client
+            .get(url.clone())
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await;
+        let retry = match attempt {
+            Ok(resp) if resp.status().is_success() => {
+                let position = resp
+                    .headers()
+                    .get("x-drasi-output-position")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .ok_or("The snapshot has no x-drasi-output-position header")?;
+                let rows: serde_json::Value = resp
+                    .json()
+                    .await
+                    .map_err(|error| format!("Invalid snapshot JSON: {error}"))?;
+                if !rows.is_array() {
+                    return Err("The snapshot is not a JSON array".into());
+                }
+                let cut = Cut {
+                    alias: alias.to_owned(),
+                    position,
+                };
+                return Ok((rows, cut));
+            }
+            Ok(resp)
+                if matches!(resp.status().as_u16(), 404 | 429 | 503)
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                resp.status().to_string()
+            }
+            Ok(resp) => return Err(response_error(resp, "The snapshot was refused").await),
+            Err(error) if tokio::time::Instant::now() < deadline => error.to_string(),
+            Err(error) => return Err(format!("Failed to read the snapshot: {error}")),
+        };
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("The snapshot was not ready: {retry}"));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
 
+/// Prints the events of `resp` until it ends or fails.
+async fn stream_events(
+    resp: reqwest::Response,
+    debug: bool,
+    cut: Option<Cut>,
+    mut log_file: Option<std::fs::File>,
+) -> Result<(), String> {
     let mut stream = resp.bytes_stream();
     let mut decoder = sse::Decoder::default();
     let mut output = std::io::stdout();
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("Stream error: {e}"))?;
-        decoder.push(&chunk, debug, |event, data| {
-            let snapshot = event == Some("snapshot");
-            if snapshot {
-                let rows = serde_json::from_str::<serde_json::Value>(data)
-                    .ok()
-                    .and_then(|value| value.as_array().map(Vec::len));
-                match rows {
-                    Some(rows) => eprintln!("Snapshot of the query's {rows} current row(s):"),
-                    None => eprintln!("Snapshot:"),
-                }
-            }
-            handle_event(data, debug, &mut output, &mut log_file)?;
-            if snapshot {
-                eprintln!("Live changes follow (Ctrl-C to stop).");
-            }
+        decoder.push(&chunk, debug, |_, data| {
+            handle_event(data, debug, cut.as_ref(), &mut output, &mut log_file)?;
             Ok(())
         })?;
     }
     decoder.finish()?;
-    Err("SSE stream closed; notifications may have been missed. Reconnect explicitly and obtain a fresh snapshot if maintaining state.".into())
+    Err("SSE stream closed; notifications may have been missed. Run the CLI again to start from a new snapshot.".into())
+}
+
+/// Opens the reaction's stream, reads its snapshot of `query`, prints the
+/// snapshot and then (unless `snapshot_only`) every later change.
+async fn watch(
+    client: &reqwest::Client,
+    server: &str,
+    port: u16,
+    query: &str,
+    snapshot_only: bool,
+    debug: bool,
+    mut log_file: Option<std::fs::File>,
+) -> Result<(), String> {
+    // The stream is opened first, so no change falls between the snapshot
+    // and the stream: frames the snapshot already holds are skipped.
+    let events = if snapshot_only {
+        None
+    } else {
+        Some(connect(client, &reaction_url(server, port, &["events"])?).await?)
+    };
+    let snapshot_url = reaction_url(server, port, &["snapshot", query])?;
+    let (rows, cut) = read_snapshot(client, &snapshot_url, query).await?;
+    let count = rows.as_array().map_or(0, Vec::len);
+    eprintln!(
+        "Snapshot of query '{query}': {count} current row(s) at position {}.",
+        cut.position
+    );
+    write_json(&rows, &mut std::io::stdout(), &mut log_file)?;
+    let Some(events) = events else {
+        return Ok(());
+    };
+    eprintln!("Changes follow (Ctrl-C to stop).");
+    stream_events(events, debug, Some(cut), log_file).await
 }
 
 async fn run(args: Args) -> Result<(), String> {
@@ -356,48 +456,43 @@ async fn run(args: Args) -> Result<(), String> {
 
     if let Some(url) = args.sse_url {
         let url = http_url(&url)?;
-        return until_interrupt(stream_events(&client, url, args.debug, log_file)).await;
+        return until_interrupt(async {
+            let resp = connect(&client, &url).await?;
+            stream_events(resp, args.debug, None, log_file).await
+        })
+        .await;
     }
     let server = args.server.ok_or("A server URL is required")?;
     let instance = args.instance.ok_or("An instance ID is required")?;
     let query = args
         .query
-        .filter(|value| !value.is_empty())
-        .ok_or("A query ID is required")?;
-    if args.attach {
-        let url = query_attach_url(&server, &instance, &query)?;
-        eprintln!("Attaching to query '{query}'; no reaction is created.");
-        return until_interrupt(stream_events(&client, url, args.debug, log_file)).await;
-    }
-    let reaction_id = format!("sse-cli-{}", uuid::Uuid::new_v4());
+        .filter(|value| !value.is_empty() && !matches!(value.as_str(), "." | ".."))
+        .ok_or("A query name is required")?;
+    let uuid = uuid::Uuid::new_v4().simple().to_string();
+    let reaction = format!("sse-cli-{}", &uuid[..12]);
     reaction_api_url(&server, &instance, None)?;
-    let sse_url = reaction_stream_url(&server, args.sse_port)?;
+    reaction_url(&server, args.sse_port, &["events"])?;
+    let body = reaction_entry(&reaction, &query, args.sse_port, args.sse_host);
 
-    // Create the SSE Reaction
-    eprint!(
-        "Creating SSE reaction '{reaction_id}' for query '{}'... ",
-        query
-    );
-    if let Err(e) = create_reaction(
-        &client,
-        &server,
-        &instance,
-        &reaction_id,
-        &query,
-        args.sse_port,
-        args.sse_host,
-    )
-    .await
-    {
+    eprint!("Creating SSE reaction '{reaction}' for query '{query}'... ");
+    if let Err(e) = create_reaction(&client, &server, &instance, &body).await {
         return Err(format!(
-            "{e}\nCreation was not confirmed. Check reaction '{reaction_id}' in instance '{instance}' if the server completed the request despite the error."
+            "{e}\nCreation was not confirmed. Check reaction '{reaction}' in instance '{instance}' if the server completed the request despite the error."
         ));
     }
     eprintln!("done.");
-    eprintln!("Streaming events (Ctrl-C to stop)...\n");
 
-    let result = until_interrupt(stream_events(&client, sse_url, args.debug, log_file)).await;
-    let cleanup = delete_reaction(&client, &server, &instance, &reaction_id).await;
+    let result = until_interrupt(watch(
+        &client,
+        &server,
+        args.sse_port,
+        &query,
+        args.snapshot,
+        args.debug,
+        log_file,
+    ))
+    .await;
+    let cleanup = delete_reaction(&client, &server, &instance, &reaction).await;
     match (result, cleanup) {
         (Err(error), Err(cleanup)) => Err(format!("{error}\nCleanup also failed: {cleanup}")),
         (Err(error), _) | (_, Err(error)) => Err(error),
@@ -405,13 +500,33 @@ async fn run(args: Args) -> Result<(), String> {
     }
 }
 
+/// Resolves on Ctrl-C (SIGINT) or, on Unix, SIGTERM.
+async fn interrupted() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .map_err(|error| format!("Could not listen for SIGTERM: {error}"))?;
+        tokio::select! {
+            signal = tokio::signal::ctrl_c() => {
+                signal.map_err(|error| format!("Could not listen for Ctrl-C: {error}"))
+            }
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c()
+        .await
+        .map_err(|error| format!("Could not listen for Ctrl-C: {error}"))
+}
+
 async fn until_interrupt(
     work: impl std::future::Future<Output = Result<(), String>>,
 ) -> Result<(), String> {
     tokio::select! {
         result = work => result,
-        signal = tokio::signal::ctrl_c() => {
-            signal.map_err(|error| format!("Could not listen for Ctrl-C: {error}"))?;
+        signal = interrupted() => {
+            signal?;
             eprintln!("\nShutting down...");
             Ok(())
         }
@@ -455,20 +570,12 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(args.instance.as_deref(), Some("selected"));
+        assert!(!args.snapshot);
     }
 
     #[test]
-    fn attach_mode_reads_the_query_through_the_server_api_only() {
-        assert_eq!(
-            query_attach_url("http://localhost:8080/", "a/b", "message-counts")
-                .unwrap()
-                .as_str(),
-            "http://localhost:8080/api/v1/instances/a%2Fb/queries/message-counts/attach"
-        );
-        for query in ["", ".", ".."] {
-            assert!(query_attach_url("http://localhost:8080", "i", query).is_err());
-        }
-        let attach = [
+    fn snapshot_mode_needs_a_query_and_excludes_an_existing_endpoint() {
+        let command = [
             "drasi-sse-cli",
             "-s",
             "http://localhost:8080",
@@ -476,16 +583,16 @@ mod tests {
             "selected",
             "-q",
             "q",
-            "--attach",
+            "--snapshot",
         ];
-        assert!(Args::try_parse_from(attach).unwrap().attach);
-        for extra in [
-            ["--sse-port", "8091"],
-            ["--sse-host", "0.0.0.0"],
-            ["--sse-url", "http://localhost:9010/events"],
-        ] {
-            assert!(Args::try_parse_from(attach.into_iter().chain(extra)).is_err());
-        }
+        assert!(Args::try_parse_from(command).unwrap().snapshot);
+        assert!(Args::try_parse_from([
+            "drasi-sse-cli",
+            "--sse-url",
+            "http://localhost:9010/events",
+            "--snapshot"
+        ])
+        .is_err());
     }
 
     #[test]
@@ -517,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn reaction_defaults_to_loopback_and_remote_binding_requires_opt_in() {
+    fn reaction_reads_the_query_by_name_on_loopback_by_default() {
         let command = [
             "drasi-sse-cli",
             "-s",
@@ -529,34 +636,31 @@ mod tests {
         ];
         let args = Args::try_parse_from(command).unwrap();
         assert_eq!(
-            reaction_config("r", "q", args.sse_port, args.sse_host),
+            reaction_entry("r", "q", args.sse_port, args.sse_host),
             serde_json::json!({
-                "kind": "sse", "id": "r", "queries": ["q"], "autoStart": true,
-                "host": "127.0.0.1", "port": 8090, "ssePath": "/events"
+                "name": "r", "kind": "drasi.network/sse-reaction",
+                "description": "Temporary reaction of drasi-sse-cli",
+                "inputs": ["q"],
+                "config": {"host": "127.0.0.1", "port": 8090, "ssePath": "/events"}
             })
-        );
-        let by_id = "67ff1d64-e938-4a9b-b80e-074666bdef95";
-        assert_eq!(
-            reaction_config("r", by_id, args.sse_port, args.sse_host)["queries"],
-            serde_json::json!([{ "id": by_id }])
         );
         let remote =
             Args::try_parse_from(command.into_iter().chain(["--sse-host", "0.0.0.0"])).unwrap();
         assert_eq!(
-            reaction_config("r", "q", remote.sse_port, remote.sse_host)["host"],
+            reaction_entry("r", "q", remote.sse_port, remote.sse_host)["config"]["host"],
             "0.0.0.0"
         );
         assert_eq!(
-            reaction_stream_url("https://server.example/api-prefix", 9090)
+            reaction_url("https://server.example/api-prefix", 9090, &["events"])
                 .unwrap()
                 .as_str(),
             "http://server.example:9090/events"
         );
         assert_eq!(
-            reaction_stream_url("http://[::1]:8080", 9090)
+            reaction_url("http://[::1]:8080", 9090, &["snapshot", "a b/c"])
                 .unwrap()
                 .as_str(),
-            "http://[::1]:9090/events"
+            "http://[::1]:9090/snapshot/a%20b%2Fc"
         );
         for value in [
             "file:///tmp/events",
@@ -568,36 +672,16 @@ mod tests {
         assert!(reaction_api_url("http://host/?query=1", "i", None).is_err());
     }
 
-    fn printed(data: &str) -> String {
+    fn printed(data: &str, cut: Option<&Cut>) -> Option<String> {
         let mut output = Vec::new();
         let mut log = Some(Vec::new());
-        assert!(handle_event(data, false, &mut output, &mut log).unwrap());
+        let written = handle_event(data, false, cut, &mut output, &mut log).unwrap();
         assert_eq!(output, log.unwrap());
-        String::from_utf8(output).unwrap()
+        written.then(|| String::from_utf8(output).unwrap())
     }
 
     #[test]
-    fn preserves_adapter_diff_variants_and_full_width_signatures() {
-        let value = serde_json::json!({
-            "queryId": "q",
-            "timestamp": 123,
-            "results": [
-                {"type": "ADD", "data": {"name": "before"}, "row_signature": u64::MAX},
-                {"type": "UPDATE", "data": {"name": "after"},
-                 "before": {"name": "before"}, "after": {"name": "after"},
-                 "row_signature": u64::MAX, "grouping_keys": ["name"]},
-                {"type": "DELETE", "data": {"name": "after"}, "row_signature": u64::MAX},
-                {"type": "aggregation", "before": null, "after": {"count": 2}, "row_signature": 3},
-                {"type": "noop"}
-            ]
-        });
-        let actual: serde_json::Value = serde_json::from_str(&printed(&value.to_string())).unwrap();
-        assert_eq!(actual, value);
-        assert!(!actual["results"][0].as_object().unwrap().contains_key("op"));
-    }
-
-    #[test]
-    fn preserves_native_patch_removals_identity_only_delete_and_rich_values() {
+    fn preserves_changes_patch_removals_identity_only_delete_and_rich_values() {
         let payload = r#"{
             "output": {"alias":"items","component":"source","port":"out"},
             "sequence": 18446744073709551615,
@@ -614,33 +698,31 @@ mod tests {
             ],
             "extensionNumber": 123456789012345678901234567890.123456789
         }"#;
-        let output = printed(payload);
+        let output = printed(payload, None).unwrap();
         let actual: serde_json::Value = serde_json::from_str(&output).unwrap();
         assert_eq!(
             actual,
             serde_json::from_str::<serde_json::Value>(payload).unwrap()
         );
         assert!(output.contains("123456789012345678901234567890.123456789"));
-        assert!(actual.get("queryId").is_none());
-        for change in actual["changes"].as_array().unwrap() {
-            assert!(change.get("before").is_none());
-            assert!(change.get("row_signature").is_none());
-        }
         assert!(actual["changes"][3].get("after").is_none());
-        assert!(actual["changes"][3].get("data").is_none());
     }
 
     #[test]
-    fn preserves_api_snapshot_arrays_and_query_result_payload_without_relabeling() {
-        for data in [
-            r#"[{"count":1}]"#,
-            r#"{"query_id":"q","sequence":1,"timestamp":"2026-10-27T00:00:00Z","metadata":{},"results":[]}"#,
-        ] {
-            assert_eq!(
-                serde_json::from_str::<serde_json::Value>(&printed(data)).unwrap(),
-                serde_json::from_str::<serde_json::Value>(data).unwrap()
-            );
-        }
+    fn skips_only_the_frames_of_the_snapshot_output_it_already_holds() {
+        let cut = Cut {
+            alias: "q".into(),
+            position: 5,
+        };
+        let frame = |alias: &str, sequence: u64| {
+            serde_json::json!({"output": {"alias": alias}, "sequence": sequence, "changes": []})
+                .to_string()
+        };
+        assert!(printed(&frame("q", 4), Some(&cut)).is_none());
+        assert!(printed(&frame("q", 5), Some(&cut)).is_none());
+        assert!(printed(&frame("q", 6), Some(&cut)).is_some());
+        assert!(printed(&frame("other", 1), Some(&cut)).is_some());
+        assert!(printed(&frame("q", 1), None).is_some());
     }
 
     #[test]
@@ -650,6 +732,7 @@ mod tests {
         assert!(!handle_event(
             r#"{"type":"heartbeat","ts":123}"#,
             false,
+            None,
             &mut output,
             &mut log
         )
@@ -661,7 +744,7 @@ mod tests {
             r#"{"type":"heartbeat"}"#,
             r#"{"type":"heartbeat","ts":"bad"}"#,
         ] {
-            assert!(handle_event(data, false, &mut output, &mut log).is_err());
+            assert!(handle_event(data, false, None, &mut output, &mut log).is_err());
         }
     }
 
@@ -679,12 +762,12 @@ mod tests {
     #[test]
     fn reports_stdout_and_log_write_failures() {
         assert!(
-            handle_event("{}", false, &mut BrokenWriter, &mut None::<Vec<u8>>)
+            handle_event("{}", false, None, &mut BrokenWriter, &mut None::<Vec<u8>>)
                 .unwrap_err()
                 .contains("stdout")
         );
         assert!(
-            handle_event("{}", false, &mut Vec::new(), &mut Some(BrokenWriter))
+            handle_event("{}", false, None, &mut Vec::new(), &mut Some(BrokenWriter))
                 .unwrap_err()
                 .contains("event log")
         );

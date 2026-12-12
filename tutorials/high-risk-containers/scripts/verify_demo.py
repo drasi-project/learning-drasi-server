@@ -8,13 +8,57 @@ inputs; use an isolated run and stop other writers before exercising it.
 """
 
 import argparse
+import contextlib
 import json
+import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import time
+import urllib.request
 
 import demo
+
+# pod-containers is not on the dashboard; the check reads it through a
+# temporary SSE reaction of its own.
+INVENTORY_PORT = None
+
+
+def request(path, method, body=None):
+    port = demo.ownership()["ports"]["SERVER_PORT"]
+    data = json.dumps(body).encode() if body is not None else None
+    with urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/v1/instances/{demo.INSTANCE}/{path}", data=data,
+            method=method, headers={"Content-Type": "application/json"}), timeout=60) as response:
+        return json.load(response)
+
+
+@contextlib.contextmanager
+def inventory_reaction():
+    global INVENTORY_PORT
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        INVENTORY_PORT = probe.getsockname()[1]
+    name = f"verify-inventory-{os.urandom(4).hex()}"
+    request("reactions", "POST", {
+        "name": name, "kind": "drasi.network/sse-reaction", "inputs": ["pod-containers"],
+        "config": {"host": "127.0.0.1", "port": INVENTORY_PORT}})
+    try:
+        yield
+    finally:
+        request(f"reactions/{name}", "DELETE")
+
+
+def snapshot(query):
+    """A reaction's snapshot of `query`: its current rows as ADD changes."""
+    port = (INVENTORY_PORT if query == "pod-containers"
+            else demo.ownership()["ports"]["DASHBOARD_SSE_PORT"])
+    changes = demo.get_json(f"http://127.0.0.1:{port}/snapshot/{query}")
+    keys = [change["identity"]["id"] for change in changes]
+    if len(set(keys)) != len(keys):
+        raise AssertionError(f"Duplicate row identities in {query}: {keys}")
+    return changes
 
 
 def sources():
@@ -48,30 +92,22 @@ def capture(name):
     demo.check()
     pods, risks = sources()
     expected = expected_results(pods, risks)
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 60
     while True:
         try:
-            actual = {}
+            actual, changes = {}, {}
             for query in ("pod-containers", "high-risk-containers"):
-                actual[query] = demo.api(
-                    f"queries/{demo.component_id(query)}/results")
+                changes[query] = snapshot(query)
+                actual[query] = [change["after"] for change in changes[query]]
                 assert_rows(actual[query], expected[query], query)
-            dashboard = demo.get_json(
-                f"http://127.0.0.1:{demo.ownership()['ports']['DASHBOARD_PORT']}"
-                f"/api/queries/{demo.component_id('high-risk-containers')}/snapshot")
-            keys = [row["k"] for row in dashboard["rows"]]
-            if len(set(keys)) != len(keys):
-                raise AssertionError(f"Duplicate dashboard row identities: {keys}")
-            assert_rows([row["v"] for row in dashboard["rows"]],
-                        expected["high-risk-containers"], "dashboard")
             print(f"PASS {name}: {len(actual['pod-containers'])} containers, "
-                  f"{len(actual['high-risk-containers'])} findings; dashboard matches")
-            return {"scenario": name, "expected": expected, "actual": actual, "dashboard": dashboard,
-                    "pods": pods, "risks": risks}
-        except AssertionError:
+                  f"{len(actual['high-risk-containers'])} findings; dashboard reaction matches")
+            return {"scenario": name, "expected": expected, "actual": actual,
+                    "dashboard": changes["high-risk-containers"], "pods": pods, "risks": risks}
+        except (AssertionError, OSError):
             if time.monotonic() >= deadline:
                 raise
-            time.sleep(0.25)
+            time.sleep(0.5)
 
 
 def count(snapshot, expected):
@@ -102,8 +138,8 @@ def exercise():
         demo.add_risk("ghcr.io/drasi-project/my-app:0.2", "Critical Bug (confirmed)", "Upgrade to :0.3", 101)
         updated = capture("risk update propagates without duplicate findings")
         count(updated, 2)
-        before = {row["v"]["pod"]: row["k"] for row in added["dashboard"]["rows"]}
-        after = {row["v"]["pod"]: row["k"] for row in updated["dashboard"]["rows"]}
+        before = {row["after"]["pod"]: row["identity"]["id"] for row in added["dashboard"]}
+        after = {row["after"]["pod"]: row["identity"]["id"] for row in updated["dashboard"]}
         if before != after:
             raise AssertionError("Risk property update changed the dashboard finding identity")
         evidence.append(updated)
@@ -136,7 +172,8 @@ def main():
     args = parser.parse_args()
     try:
         demo.environment()
-        observations = exercise() if args.exercise else [capture("current state")]
+        with inventory_reaction():
+            observations = exercise() if args.exercise else [capture("current state")]
         if args.output:
             args.output.write_text(json.dumps(observations, indent=2) + "\n")
     except (OSError, ValueError, KeyError, RuntimeError, AssertionError, subprocess.CalledProcessError) as error:

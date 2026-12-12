@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Compare all six queries and dashboard snapshots with the actual source rows.
+"""Compare the dashboard reaction's snapshots of all six queries with the source rows.
 
 The default is read-only. --exercise changes the seeded demo's sensor readings
 and adds/removes one temporary room, then restores the original readings.
@@ -104,6 +104,12 @@ def assert_rows(actual, expected, label):
                 raise AssertionError(f"{label}: {key}: expected {value!r}, got {received!r}")
 
 
+def snapshot(query):
+    """The dashboard reaction's snapshot of `query`: its current rows as ADD changes."""
+    return demo.get_json(
+        f"http://127.0.0.1:{int(os.environ['DASHBOARD_SSE_PORT'])}/snapshot/{query}")
+
+
 def capture(name):
     demo.check()
     expected = expected_results(source_rooms())
@@ -112,26 +118,19 @@ def capture(name):
         snapshots = {}
         try:
             for query in demo.QUERIES:
-                response = demo.get_json(
-                    demo.api_url() + f"/queries/{demo.component_id(query)}/results")
-                if response.get("success") is not True:
-                    raise RuntimeError(f"Query read failed: {response}")
-                assert_rows(response["data"], expected[query], f"Server {query}")
-                snapshot = demo.get_json(
-                    f"http://127.0.0.1:{os.environ.get('DASHBOARD_PORT', '3000')}"
-                    f"/api/queries/{demo.component_id(query)}/snapshot")
-                keys = [row["k"] for row in snapshot["rows"]]
+                changes = snapshot(query)
+                keys = [change["identity"]["id"] for change in changes]
                 if len(set(keys)) != len(keys):
-                    raise AssertionError(f"Duplicate dashboard row identities for {query}: {keys}")
-                assert_rows([row["v"] for row in snapshot["rows"]], expected[query],
+                    raise AssertionError(f"Duplicate row identities for {query}: {keys}")
+                assert_rows([change["after"] for change in changes], expected[query],
                             f"Dashboard {query}")
-                snapshots[query] = snapshot
-            print(f"PASS {name}: all six query results and dashboard snapshots match source data")
+                snapshots[query] = changes
+            print(f"PASS {name}: the dashboard reaction's six query snapshots match source data")
             return {"scenario": name, "expected": expected, "dashboard": snapshots}
-        except AssertionError:
+        except (AssertionError, OSError):
             if time.monotonic() >= deadline:
                 raise
-            time.sleep(0.2)
+            time.sleep(0.5)
 
 
 def exercise():
@@ -147,8 +146,10 @@ def exercise():
         evidence.append(baseline)
         demo.set_room("room_01_01_01", 40, 20, 700)
         changed = capture("one cold room: room and floor alerts, no building alert")
-        before = {row["v"]["RoomId"]: row["k"] for row in baseline["dashboard"]["room-comfort"]["rows"]}
-        after = {row["v"]["RoomId"]: row["k"] for row in changed["dashboard"]["room-comfort"]["rows"]}
+        before = {row["after"]["RoomId"]: row["identity"]["id"]
+                  for row in baseline["dashboard"]["room-comfort"]}
+        after = {row["after"]["RoomId"]: row["identity"]["id"]
+                 for row in changed["dashboard"]["room-comfort"]}
         if before != after:
             raise AssertionError("Updating a room changed its dashboard row identity")
         evidence.append(changed)

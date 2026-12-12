@@ -1,5 +1,6 @@
 # Copyright 2026 The Drasi Authors.
 # Licensed under the Apache License, Version 2.0.
+# End of Step 4: hello-world-senders reads all-messages.
 apiVersion: drasi.io/v1
 host: 127.0.0.1
 port: ${SERVER_PORT:-8180}
@@ -8,49 +9,69 @@ persistConfig: true
 enableUi: false
 autoInstallPlugins: false
 instances:
-  - id: getting-started-server
-    persistIndex: false
-    sources:
-      - kind: postgres
-        id: 7d38f9ea-27f0-4a2d-830c-da910ed68b6b
-        name: my-postgres
-        autoStart: true
-        host: 127.0.0.1
-        port: ${POSTGRES_PORT:-5532}
-        database: getting_started
-        user: drasi_user
-        password: drasi_password
-        tables: [Message]
-        slotName: drasi_slot
-        publicationName: drasi_pub
-        sslMode: disable
-        tableKeys:
-          - table: Message
-            keyColumns: [MessageId]
-        bootstrapProvider:
-          kind: postgres
-    queries:
-      - id: 67ff1d64-e938-4a9b-b80e-074666bdef95
-        name: all-messages
-        autoStart: true
-        inputs: [{id: 7d38f9ea-27f0-4a2d-830c-da910ed68b6b}]
-        result: {label: Message}
-        query: |
-          MATCH (m:Message)
-          RETURN m.MessageId AS MessageId, m.From AS From, m.Message AS Message
-        queryLanguage: GQL
-      - id: 420bc6f5-d87a-4f99-9c79-7f88a7f0a88e
-        name: hello-world-senders
-        autoStart: true
-        inputs: [{id: 67ff1d64-e938-4a9b-b80e-074666bdef95}]
-        result: {label: HelloWorldSender}
-        query: MATCH (m:Message) WHERE m.Message = 'Hello World' RETURN m.MessageId AS Id, m.From AS Sender
-        queryLanguage: Cypher
-    reactions:
-      - kind: log
-        id: 92e8fa7a-bd91-46a3-95ff-8c364677f077
-        name: log-reaction
-        autoStart: true
-        queries:
-          - {id: 67ff1d64-e938-4a9b-b80e-074666bdef95}
-          - {id: 420bc6f5-d87a-4f99-9c79-7f88a7f0a88e}
+  - definition:
+      version: 1
+      instance:
+        id: getting-started-server
+      storage:
+        # A durable store on disk (RocksDB, under the run directory's data/).
+        # The PostgreSQL Source keeps its position in the change stream here.
+        durable:
+          kind: drasi.rocksdb/indexes
+          config:
+            path: ./data/durable
+      sources:
+        my-postgres:
+          kind: drasi.postgres/changes
+          storage: durable
+          # Existing rows come from the paired bootstrap provider below; then the
+          # Source follows the database's changes through logical replication.
+          bootstrap:
+            provider: my-postgres-bootstrap
+          config:
+            host: 127.0.0.1
+            port: ${env:POSTGRES_PORT:-5532}
+            database: getting_started
+            user: drasi_user
+            password: ${env:POSTGRES_PASSWORD}
+            sslMode: disable
+            publication: drasi_pub
+            coordinatedSnapshot: true
+            persistent: true
+            tables: [Message]
+            tableKeys:
+              - table: Message
+                keyColumns: [MessageId]
+      bootstrapProviders:
+        # Paired with my-postgres: it takes no settings and reads the Source's.
+        my-postgres-bootstrap:
+          kind: drasi.postgres/coordinated-changes-bootstrap
+      transformers:
+        all-messages:
+          kind: drasi.query/indexed
+          inputs: [my-postgres]
+          config:
+            language: gql
+            query: |
+              MATCH (m:Message)
+              RETURN m.MessageId AS MessageId, m.From AS From, m.Message AS Message
+            result:
+              label: Message
+        hello-world-senders:
+          kind: drasi.query/indexed
+          inputs: [all-messages]
+          config:
+            query: |
+              MATCH (m:Message)
+              WHERE m.Message = 'Hello World'
+              RETURN m.MessageId AS Id, m.From AS Sender
+            result:
+              label: HelloWorldSender
+      reactions:
+        log-reaction:
+          kind: drasi.standard/log
+          inputs: [all-messages, hello-world-senders]
+          config:
+            output: stdout
+            format: compact
+            includeHeader: true

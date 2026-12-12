@@ -7,7 +7,7 @@ toc_hide: true
 description: "Build matching local Drasi Server, Core plugins, and SSE CLI"
 ---
 
-This tutorial requires the current local ComputationGraph implementation.
+This tutorial requires the current local Drasi Server and Core sources.
 A released binary or a published plugin is not a substitute for your local
 Server/Core checkout.
 
@@ -31,8 +31,8 @@ python3 scripts/demo.py verify-build
 
 The build commands create private, verified artifacts and provenance under
 `.runtime/build`. Building Server does not rebuild the plugins it loads at run
-time, so the build compiles all seven required plugins explicitly. The `start`,
-`stream`, and `watch` helpers reject missing or changed artifacts instead of
+time, so the build compiles all six required plugins explicitly. The `start`
+and `stream` helpers reject missing or changed artifacts instead of
 downloading others. `scripts/download.sh` runs the same local build.
 
 On Windows use WSL2 or the Dev Container with the bash walkthrough.

@@ -12,7 +12,7 @@ Hands-on tutorials for [Drasi Server](https://github.com/drasi-project/drasi-ser
 | [High-risk Containers](tutorials/high-risk-containers) | Join running Kubernetes container images to a risk catalogue and react to risk changes |
 | [OTel Observability](tutorials/otel-observability) | Correlate Kubernetes rollouts, OpenTelemetry health and PostgreSQL SLO policy |
 | [Trading](tutorials/trading) | Run the local Server trading application with prices, portfolio views and chained calculations |
-| [SSE CLI](tutorials/sse-cli) | Watch a running query through a temporary SSE reaction, the Server's snapshot-first `attach` stream, or an existing SSE endpoint |
+| [SSE CLI](tutorials/sse-cli) | Watch a running query's current rows and changes through a temporary SSE reaction, or observe an existing SSE endpoint |
 
 Follow the README in each tutorial for its exact build, run and exercise
 sequence. The tutorials build Drasi Server and its plugins from your local
@@ -43,8 +43,7 @@ library from the shared Cargo target. Rebuild after changing Core or Server.
 The SSE CLI has its own [source-build and verification helper](tutorials/sse-cli)
 so callers use this repository's CLI, not a similarly named Server example.
 
-Every Server tutorial includes `drasi-computation-transformer-query` in its
-plugin set. That plugin runs continuous queries: Server loads it before it
+Every Server tutorial includes `drasi-transformer-query` in its plugin set. That plugin runs continuous queries: Server loads it before it
 creates any query, and query creation fails without it. The shared builder
 enables the plugin's standard middleware and JQ support. Rebuilding only Server
 is not sufficient. SSE CLI is a client of an existing running tutorial, not
@@ -55,18 +54,33 @@ the native dependencies listed by the tutorial. Builds pass `--locked`, so Cargo
 uses the lockfiles committed in `drasi-server` and `drasi-core` and does not
 change them.
 
-[`scripts/graph_view.py`](scripts/graph_view.py) prints the components and
-connections of a running instance from Server's graph inspection API
-(`GET /api/v1/instances/<instance>/computation`); tutorial helpers use it for
-their `graph` commands.
-[`scripts/webhook_receiver.py`](scripts/webhook_receiver.py) is a local stand-in
-for a Discord webhook: it prints each message an HTTP reaction posts, for the
-optional webhook steps in High Risk Containers and OTel Observability. Test the
-shared helpers with:
+Each tutorial's `server-config.yaml` holds one graph definition per instance:
+its sources, bootstrap providers, queries and reactions, and how they connect.
+Query results leave Drasi only through reactions, so the tutorials read them
+through SSE reactions. Shared helpers in [`scripts/`](scripts):
+
+- [`graph_view.py`](scripts/graph_view.py) prints the components and
+  connections of a running instance from its definition
+  (`GET /api/v1/instances/<instance>/definition`) and each component's status
+  from its runtime (`GET .../runtime`); tutorial helpers use it for their
+  `graph` commands.
+- [`viewer/`](scripts/viewer) is a small generic dashboard page that shows the
+  live rows of an SSE reaction's inputs; [`live_viewer.py`](scripts/live_viewer.py)
+  serves it for the tutorials' `dashboard` commands.
+- [`k8s_relay.py`](scripts/k8s_relay.py) watches Kubernetes Pods or
+  Deployments with `kubectl` and sends each change to an HTTP source through
+  Server's push route, because Drasi has no Kubernetes source plugin yet. High
+  Risk Containers and OTel Observability use it.
+- [`webhook_receiver.py`](scripts/webhook_receiver.py) is a local stand-in for
+  a Discord webhook: it prints each message an HTTP reaction posts, for the
+  optional webhook steps in High Risk Containers and OTel Observability.
+
+Test the shared helpers with:
 
 ```bash
 # From learning-drasi-server/
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'
+node --test scripts/test_viewer.cjs
 ```
 
 Tutorials use Podman for local infrastructure. Kubernetes scenarios also need

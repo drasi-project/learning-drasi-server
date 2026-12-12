@@ -3,7 +3,7 @@
 # Reference equivalent of scripts/demo.py database; use the helper for ownership checks.
 services:
   postgres:
-    image: docker.io/library/postgres:14-alpine
+    image: docker.io/library/postgres:16-alpine
     container_name: "${DRASI_RUN_ID:-getting-started-cg}-postgres"
     environment:
       POSTGRES_DB: getting_started

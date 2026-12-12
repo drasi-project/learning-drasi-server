@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Build and run Building Comfort with matching local ComputationGraph artifacts."""
+"""Build and run Building Comfort with matching local Server and plugin artifacts."""
 
 import argparse
 import json
@@ -38,34 +38,17 @@ from local_build import sha256
 
 INSTANCE = "building-comfort-server"
 PLUGINS = (
-    "drasi-computation-transformer-query",
+    "drasi-transformer-query",
     "drasi-source-postgres",
     "drasi-bootstrap-postgres",
-    "drasi-reaction-dashboard",
+    "drasi-reaction-sse",
     "drasi-reaction-log",
 )
 QUERIES = (
-    "room-comfort", "building-comfort-level-calc",
-    "floor-comfort-level-calc", "room-alert", "floor-alert", "building-alert",
+    "room-comfort", "floor-comfort-level-calc", "building-comfort-level-calc",
+    "room-alert", "floor-alert", "building-alert",
 )
-COMPONENT_IDS = {
-    "building-facilities": "eb634274-874f-4ca9-827f-ec4b57625581",
-    "room-comfort": "fc6b056c-0407-41e6-a7d2-19e579239be9",
-    "floor-comfort-level-calc": "4fc5870a-7f57-4cbf-80a4-229dc4586535",
-    "building-comfort-level-calc": "a9955885-c056-4547-9460-cd5e3b48804c",
-    "room-alert": "c0633cf1-cf23-42e5-80c3-5b5b7d8cd983",
-    "floor-alert": "2af6308b-731f-4cbb-bdca-edf6dfb77d42",
-    "building-alert": "fa96e5c9-706c-4aeb-a7ec-b31d38207f26",
-    "building-comfort-dashboard": "16e3bc1a-48d2-40f9-8019-a4f8d5c16487",
-    "console-log": "45eab8b6-ae1e-4273-a761-8e35015d6ff0",
-}
-
-
-def component_id(name):
-    try:
-        return COMPONENT_IDS[name]
-    except KeyError as error:
-        raise ValueError(f"Unknown configured component name: {name}") from error
+COMPONENTS = {"building-facilities", *QUERIES, "dashboard", "console-log"}
 
 
 def load_environment():
@@ -89,7 +72,12 @@ def load_environment():
     if os.environ["POSTGRES_PORT"] != os.environ["POSTGRES_HOST_PORT"]:
         raise ValueError("POSTGRES_PORT and POSTGRES_HOST_PORT must match")
     os.environ.setdefault("SERVER_HOST", "127.0.0.1")
-    os.environ.setdefault("DASHBOARD_HOST", "127.0.0.1")
+    os.environ.setdefault("SERVER_PORT", "8380")
+    os.environ.setdefault("DASHBOARD_PORT", "3000")
+    os.environ.setdefault("DASHBOARD_SSE_PORT", "8381")
+    os.environ.setdefault("POSTGRES_PASSWORD", "drasi_password")
+    # The dashboard SSE reaction allows the dashboard page's origin.
+    os.environ["DASHBOARD_ORIGIN"] = f"http://127.0.0.1:{int(os.environ['DASHBOARD_PORT'])}"
 
 
 def runtime_dir():
@@ -158,7 +146,7 @@ def sql(statement, *, admin=False):
 
 def database():
     check_database_ownership()
-    image = "docker.io/library/postgres:14-alpine"
+    image = "docker.io/library/postgres:16-alpine"
     inspected = subprocess.run([engine(), "image", "inspect", image],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if inspected.returncode:
@@ -243,48 +231,45 @@ def simulate(interval, count=None):
 
 
 def get_json(url):
-    with urllib.request.urlopen(url, timeout=3) as response:
+    with urllib.request.urlopen(url, timeout=10) as response:
         return json.load(response)
 
 
 def api_url():
-    return f"http://127.0.0.1:{os.environ.get('SERVER_PORT', '8380')}/api/v1/instances/{INSTANCE}"
+    return f"http://127.0.0.1:{os.environ['SERVER_PORT']}/api/v1/instances/{INSTANCE}"
+
+
+def api(path):
+    response = get_json(api_url() + "/" + path)
+    if response.get("success") is not True:
+        raise RuntimeError(f"{path} inspection failed: {response}")
+    return response["data"]
 
 
 def check():
-    proof = get_json(api_url() + "/runtime")
-    if proof.get("success") is not True or proof.get("data") != {
-        "instanceId": INSTANCE, "runtime": "computationGraph", "running": True,
-    }:
-        raise RuntimeError(f"Expected this instance's running ComputationGraph, got {proof}")
-    for kind, expected in (
-        ("sources", {"building-facilities"}),
-        ("queries", set(QUERIES)),
-        ("reactions", {"building-comfort-dashboard", "console-log"}),
-    ):
-        response = get_json(api_url() + "/" + kind)
-        if response.get("success") is not True:
-            raise RuntimeError(f"{kind} inspection failed: {response}")
-        components = response["data"]
-        identities = {(component["id"], component["name"]) for component in components}
-        required = {(component_id(name), name) for name in expected}
-        if not required <= identities:
-            raise RuntimeError(f"Unexpected {kind}: {components}")
-        if any(component["status"].lower() != "running" for component in components):
-            raise RuntimeError(f"Not all {kind} are running: {components}")
-    dashboard = f"http://127.0.0.1:{os.environ.get('DASHBOARD_PORT', '3000')}"
-    dashboards = get_json(dashboard + "/api/dashboards")
-    if not any(item["id"] == "building-comfort" for item in dashboards):
-        raise RuntimeError(f"Building Comfort dashboard is not available: {dashboards}")
-    return proof
+    runtime = api("runtime")
+    if runtime.get("instanceId") != INSTANCE or runtime.get("running") is not True:
+        raise RuntimeError(f"Expected this instance to be running, got {runtime}")
+    statuses = {item["name"]: item["status"] for item in runtime["components"]
+                if not item.get("owner")}
+    missing = COMPONENTS - set(statuses)
+    waiting = {name: status for name, status in statuses.items() if status != "Running"}
+    if missing or waiting:
+        raise RuntimeError(f"Missing components {sorted(missing)}; not running: {waiting}")
+    return {"instanceId": INSTANCE, "revision": runtime["revision"], "components": statuses}
 
 
 def graph():
     import graph_view
-    response = get_json(api_url() + "/computation")
-    if response.get("success") is not True:
-        raise RuntimeError(f"Graph inspection failed: {response}")
-    return graph_view.render(response["data"], INSTANCE)
+    return graph_view.render(api("definition"), api("runtime"), INSTANCE)
+
+
+def dashboard():
+    """Serve the live dashboard page, which reads the `dashboard` SSE reaction."""
+    import live_viewer
+    live_viewer.serve(os.environ["DASHBOARD_PORT"],
+                      f"http://127.0.0.1:{int(os.environ['DASHBOARD_SSE_PORT'])}",
+                      QUERIES, "Building Comfort")
 
 
 def start():
@@ -301,8 +286,8 @@ def start():
     old_term = signal.getsignal(signal.SIGTERM)
     try:
         for host, port in (
-            (environment["SERVER_HOST"], environment.get("SERVER_PORT", "8380")),
-            (environment["DASHBOARD_HOST"], environment.get("DASHBOARD_PORT", "3000")),
+            (environment["SERVER_HOST"], environment["SERVER_PORT"]),
+            ("127.0.0.1", environment["DASHBOARD_SSE_PORT"]),
         ):
             with socket.socket() as probe:
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -326,8 +311,8 @@ def start():
                     raise RuntimeError(f"Demo readiness timed out: {error}") from error
                 time.sleep(0.5)
         (state / "runtime.json").write_text(json.dumps(proof, indent=2) + "\n")
-        print(f"\nBuilding Comfort READY: source, six queries and two reactions running."
-              f"\nDashboard: http://localhost:{os.environ.get('DASHBOARD_PORT', '3000')}"
+        print("\nBuilding Comfort READY: source, six queries and two reactions running."
+              "\nDashboard: python3 scripts/demo.py dashboard (in another terminal)"
               "\nPress Ctrl+C to stop Server. PostgreSQL data is preserved.", flush=True)
         code = process.wait()
         if code:
@@ -350,7 +335,8 @@ def start():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in ("build", "verify-build", "database", "start", "start-demo", "check", "graph"):
+    for name in ("build", "verify-build", "database", "start", "start-demo", "check", "graph",
+                 "dashboard"):
         commands.add_parser(name)
     clean = commands.add_parser("cleanup")
     clean.add_argument("--volumes", action="store_true", help="Explicitly delete this demo's database volume")
@@ -384,6 +370,8 @@ def main():
             print(json.dumps(check(), indent=2))
         elif args.action == "graph":
             print(graph())
+        elif args.action == "dashboard":
+            dashboard()
         elif args.action == "cleanup":
             cleanup(args.volumes)
         elif args.action == "break-room":

@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -26,19 +27,21 @@ import local_build
 
 INSTANCE = "otel-observability-server"
 PLUGINS = (
-    "drasi-computation-transformer-query",
-    "drasi-source-postgres", "drasi-bootstrap-postgres",
-    "drasi-source-kubernetes", "drasi-bootstrap-kubernetes", "drasi-source-otel",
-    "drasi-reaction-dashboard", "drasi-reaction-log", "drasi-reaction-http",
+    "drasi-transformer-query",
+    "drasi-source-postgres", "drasi-bootstrap-postgres", "drasi-source-http", "drasi-source-otel",
+    "drasi-reaction-sse", "drasi-reaction-log", "drasi-reaction-http",
 )
-QUERIES = (
-    "current-health", "checkout-health", "slo-alert", "service-dependencies",
-    "checkout-heartbeat", "missing-heartbeat",
+# The queries the dashboard reaction serves, in page order.
+DASHBOARD = (
+    "current-health", "checkout-health", "slo-alert", "slo-alert-notices",
+    "service-dependencies", "checkout-heartbeat", "missing-heartbeat",
 )
+QUERIES = DASHBOARD
+COMPONENTS = {"slo", "k8s", "otel", *QUERIES, "dashboard", "console-log"}
 LABEL = "io.drasi.otel-observability.owner"
 PORTS = {
     "POSTGRES_PORT": "5732", "SERVER_PORT": "8380", "DASHBOARD_PORT": "3000",
-    "OTEL_GRPC_PORT": "14317", "OTEL_HTTP_PORT": "14318",
+    "DASHBOARD_SSE_PORT": "8381", "K8S_SOURCE_PORT": "8382", "OTEL_GRPC_PORT": "14317",
     "CHECKOUT_CONTROL_PORT": "18080", "K3D_API_PORT": "6551",
 }
 
@@ -61,17 +64,23 @@ def environment():
     if len({os.environ[key] for key in PORTS}) != len(PORTS):
         raise ValueError("Each OTel tutorial listener needs a distinct port")
     os.environ.setdefault("SERVER_HOST", "127.0.0.1")
-    os.environ.setdefault("DASHBOARD_HOST", "127.0.0.1")
     os.environ.setdefault("K8S_NAMESPACE", "otel-observability")
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,61}[a-z0-9]", os.environ["K8S_NAMESPACE"]):
         raise ValueError("K8S_NAMESPACE must be a DNS label")
     os.environ["KUBECONFIG_PATH"] = str(state() / "kubeconfig.yaml")
-    os.environ.setdefault("OTEL_GRPC_BIND", "0.0.0.0:" + os.environ["OTEL_GRPC_PORT"])
-    os.environ.setdefault("OTEL_HTTP_BIND", "127.0.0.1:" + os.environ["OTEL_HTTP_PORT"])
-    for protocol in ("GRPC", "HTTP"):
-        bind = os.environ[f"OTEL_{protocol}_BIND"]
-        if bind.rsplit(":", 1)[-1] != os.environ[f"OTEL_{protocol}_PORT"]:
-            raise ValueError(f"OTEL_{protocol}_BIND must use OTEL_{protocol}_PORT")
+    os.environ.setdefault("POSTGRES_PASSWORD", "drasi_password")
+    os.environ.setdefault("DASHBOARD_ORIGIN", "http://127.0.0.1:" + os.environ["DASHBOARD_PORT"])
+
+
+def otlp_token():
+    """This run's OTLP token: the OTel source requires it and the Collector sends it."""
+    path = state() / "otlp-token"
+    if not path.exists():
+        state().mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write(secrets.token_hex(24) + "\n")
+    return path.read_text().strip()
 
 
 def state():
@@ -100,7 +109,9 @@ def k3d(*args, capture=False):
     # k3d uses the Docker-compatible API, not the Podman CLI connection.
     if engine() == "podman" and not os.environ.get("DOCKER_HOST"):
         raise RuntimeError("Set DOCKER_HOST to your running Podman API socket for k3d")
-    return run([executable, *args], capture=capture)
+    # k3d reads LOG_LEVEL too; Server's log level must not change k3d's output.
+    env = {key: value for key, value in os.environ.items() if key != "LOG_LEVEL"}
+    return run([executable, *args], capture=capture, env=env)
 
 
 def write_owner(owner):
@@ -187,7 +198,7 @@ def database():
              "-e", "POSTGRES_DB=otel_observability", "-e", "POSTGRES_USER=postgres",
              "-e", "POSTGRES_PASSWORD=postgres_admin",
              "-v", f"{owner['volume']}:/var/lib/postgresql/data",
-             "docker.io/library/postgres:14-alpine", "postgres",
+             "docker.io/library/postgres:16-alpine", "postgres",
              "-c", "wal_level=logical", "-c", "max_replication_slots=10", "-c", "max_wal_senders=10"])
     else:
         run([engine(), "start", owner["container"]])
@@ -312,6 +323,11 @@ def cluster():
     store = (TUTORIAL / "k8s/store.yaml").read_text().replace(
         "namespace: default", f"namespace: {namespace}").replace(
         "otel-observability-", f"localhost/{owner['cluster']}-")
+    kubectl("apply", "-f", "-", stdin=json.dumps({
+        "apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+        "metadata": {"name": "drasi-otlp-token", "labels": {LABEL: owner["id"]}},
+        "stringData": {"token": otlp_token()},
+    }))
     kubectl("apply", "-f", "-", stdin=collector)
     kubectl("apply", "-f", "-", stdin=store)
     kubectl("rollout", "restart", "deployment/frontend", "deployment/checkout",
@@ -332,61 +348,38 @@ def api():
     return f"http://127.0.0.1:{os.environ['SERVER_PORT']}/api/v1/instances/{INSTANCE}"
 
 
-COMPONENT_IDS = {
-    "slo": "d0b24e57-1f5e-4855-98e8-fcf797dc34e5",
-    "k8s": "36a47b94-1435-4e1c-87cd-2a1270883f52",
-    "otel": "7de527cf-aed8-478b-93a3-c4008991ade1",
-    "current-health": "97471d43-3175-45e4-a663-0cbf726b2739",
-    "checkout-health": "0569fc47-5ba8-470d-87d1-eb007dadeb5e",
-    "slo-alert": "7b55919e-aefa-4510-8f9e-4fe4b05fbf33",
-    "slo-alert-notices": "3f0c1a52-7d0e-4c55-9a51-2b8f1f3e6a10",
-    "service-dependencies": "d37d4c90-e044-4e98-a66b-6b7a6c2b7f21",
-    "checkout-heartbeat": "a7024e87-9e2a-4d9e-b65f-99df9c471a26",
-    "missing-heartbeat": "fd251a01-8e67-453b-ac4a-50d6ffb1b6b3",
-    "otel-observability-dashboard": "94ac6021-1d21-4211-ae7a-bbac3158a8b7",
-    "console-log": "c51cd132-93fb-4a07-b4d9-7e14d120ae41",
-}
-
-
-def component_id(name):
-    try:
-        return COMPONENT_IDS[name]
-    except KeyError as error:
-        raise ValueError(f"Unknown configured component name: {name}") from error
-
-
-def results(query):
-    response = get_json(api() + f"/queries/{component_id(query)}/results")
+def instance(path):
+    response = get_json(api() + "/" + path)
     if response.get("success") is not True:
-        raise RuntimeError(f"Query inspection failed: {response}")
-    if not isinstance(response.get("data"), list):
-        raise RuntimeError(f"Expected a result array: {response}")
+        raise RuntimeError(f"{path} failed: {response}")
     return response["data"]
 
 
+def snapshot(query):
+    """The dashboard reaction's snapshot of `query`: its current rows as ADD changes."""
+    return get_json(f"http://127.0.0.1:{os.environ['DASHBOARD_SSE_PORT']}/snapshot/{query}")
+
+
+def results(query):
+    """The current rows of a query the dashboard reaction serves."""
+    if query not in DASHBOARD:
+        raise ValueError(f"The dashboard reaction does not serve {query}")
+    return [change["after"] for change in snapshot(query)]
+
+
 def check():
-    proof = get_json(api() + "/runtime")
-    if proof.get("success") is not True or proof.get("data") != {
-        "instanceId": INSTANCE, "runtime": "computationGraph", "running": True,
-    }:
-        raise RuntimeError(f"Wrong runtime identity/readiness: {proof}")
-    for kind, expected in (("sources", {"slo", "k8s", "otel"}),
-                           ("queries", set(QUERIES) | {"slo-alert-notices"}),
-                           ("reactions", {"console-log", "otel-observability-dashboard"})):
-        response = get_json(api() + "/" + kind)
-        if response.get("success") is not True:
-            raise RuntimeError(f"Cannot inspect {kind}: {response}")
-        components = response["data"]
-        actual = {(item["id"], item["name"]) for item in components}
-        required = {(component_id(name), name) for name in expected}
-        if not required <= actual:
-            raise RuntimeError(f"Missing {kind}: {components}")
-        if any(item["status"].lower() != "running" for item in components):
-            raise RuntimeError(f"Not all {kind} are running: {components}")
-    dashboards = get_json(f"http://127.0.0.1:{os.environ['DASHBOARD_PORT']}/api/dashboards")
-    if not any(item["id"] == "otel-observability" for item in dashboards):
-        raise RuntimeError("OTel dashboard is not seeded")
-    return proof
+    runtime = instance("runtime")
+    if runtime.get("instanceId") != INSTANCE or runtime.get("running") is not True:
+        raise RuntimeError(f"Wrong runtime identity or not running: {runtime}")
+    statuses = {item["name"]: item["status"] for item in runtime["components"]
+                if not item.get("owner")}
+    missing = COMPONENTS - set(statuses)
+    waiting = {name: status for name, status in statuses.items() if status != "Running"}
+    if missing or waiting:
+        raise RuntimeError(f"Missing components {sorted(missing)}; not running: {waiting}")
+    for query in DASHBOARD:
+        snapshot(query)
+    return {"instanceId": INSTANCE, "revision": runtime["revision"], "components": statuses}
 
 
 METRIC_LINE = re.compile(
@@ -407,7 +400,7 @@ def query_metrics(text):
                 names[labels["component_id"]] = labels["component_name"]
             continue
         column = 0 if metric == "drasi_query_events_processed" else 1
-        totals.setdefault(labels.get("query_id"), [0, 0])[column] += value
+        totals.setdefault(labels.get("component_id"), [0, 0])[column] += value
     return {names[key]: (int(events), int(changes))
             for key, (events, changes) in totals.items() if key in names}
 
@@ -425,13 +418,24 @@ def show_metrics():
         print(f"{name.ljust(width)}  {events:>16}  {changes:>14}")
 
 
-def render_config(source):
-    # These Kubernetes descriptor fields are plain strings, not ConfigValue.
-    return source.replace(
-        '"${KUBECONFIG_PATH}"', json.dumps(os.environ["KUBECONFIG_PATH"]),
-    ).replace(
-        '"${K8S_NAMESPACE:-otel-observability}"', json.dumps(os.environ["K8S_NAMESPACE"]),
-    )
+def relay():
+    """Starts the relay that sends the namespace's Deployments to the `k8s` HTTP source."""
+    owner = ownership()
+    push = (f"http://127.0.0.1:{os.environ['SERVER_PORT']}/api/v1/instances/"
+            f"{INSTANCE}/sources/k8s/push")
+    return subprocess.Popen([
+        sys.executable, str(TUTORIAL.parents[1] / "scripts/k8s_relay.py"),
+        "--resource", "deployments", "--push-url", push, "--",
+        "kubectl", "--kubeconfig", os.environ["KUBECONFIG_PATH"],
+        "--context", "k3d-" + owner["cluster"], "--namespace", os.environ["K8S_NAMESPACE"]])
+
+
+def dashboard():
+    """Serve the live dashboard page, which reads the `dashboard` SSE reaction."""
+    import live_viewer
+    live_viewer.serve(os.environ["DASHBOARD_PORT"],
+                      f"http://127.0.0.1:{os.environ['DASHBOARD_SSE_PORT']}",
+                      list(DASHBOARD), "OTel Observability")
 
 
 def start():
@@ -440,18 +444,17 @@ def start():
     if not check_cluster(owner) or not check_resource(owner, "container", owner["container"]):
         raise RuntimeError("Start the owned cluster and database first")
     config = Path(os.environ.get("CONFIG_FILE", TUTORIAL / "server-config.yaml")).resolve()
-    env = dict(os.environ, DRASI_PLUGINS_DIR=str(plugins))
+    env = dict(os.environ, DRASI_PLUGINS_DIR=str(plugins), OTEL_AUTH_TOKEN=otlp_token())
     lock = state() / "server.lock"
     with lock.open("x") as stream:
         stream.write(str(os.getpid()) + "\n")
     process = None
+    watcher = None
     old_term = signal.getsignal(signal.SIGTERM)
     try:
-        check_ports("SERVER_PORT", "DASHBOARD_PORT", "OTEL_GRPC_PORT", "OTEL_HTTP_PORT")
-        generated = state() / "server-config.generated.yaml"
-        generated.write_text(render_config(config.read_text()))
+        check_ports("SERVER_PORT", "DASHBOARD_SSE_PORT", "K8S_SOURCE_PORT", "OTEL_GRPC_PORT")
         process = subprocess.Popen(
-            [str(binary), "--config", str(generated), "--plugins-dir", str(plugins), "--skip-verification"],
+            [str(binary), "--config", str(config), "--plugins-dir", str(plugins), "--skip-verification"],
             cwd=state(), env=env,
         )
         signal.signal(signal.SIGTERM, lambda *_: process.send_signal(signal.SIGINT))
@@ -459,15 +462,26 @@ def start():
             if process.poll() is not None:
                 raise ChildProcessError(f"Drasi exited: {process.returncode}")
             return check()
-        proof = wait_until("the instance's graph and dashboard", ready, timeout=120)
+        proof = wait_until("the instance's sources, queries and reactions", ready, timeout=180)
         (state() / "runtime.json").write_text(json.dumps(proof, indent=2) + "\n")
-        print(f"OTel READY. Dashboard: http://localhost:{os.environ['DASHBOARD_PORT']}\n"
-              "Wait for the next Collector export; readiness is not scenario verification.", flush=True)
-        code = process.wait()
-        if code:
-            raise RuntimeError(f"Server exited with status {code}")
+        watcher = relay()
+        print("\nOTel READY: every source, query and reaction is running; the relay is sending"
+              " the namespace's Deployments."
+              "\nDashboard: python3 scripts/demo.py dashboard (in another terminal)"
+              "\nWait for the next Collector export; readiness is not scenario verification."
+              "\nCtrl+C stops Server and the relay; PostgreSQL and Kubernetes are preserved.",
+              flush=True)
+        while process.poll() is None and watcher.poll() is None:
+            time.sleep(0.5)
+        if watcher.poll() is not None:
+            raise RuntimeError(f"The Deployment relay exited with status {watcher.returncode}")
+        if process.returncode:
+            raise RuntimeError(f"Server exited with status {process.returncode}")
     finally:
         signal.signal(signal.SIGTERM, old_term)
+        if watcher is not None and watcher.poll() is None:
+            watcher.terminate()
+            watcher.wait(timeout=10)
         try:
             if process is not None and process.poll() is None:
                 process.send_signal(signal.SIGINT)
@@ -573,7 +587,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     for action in ("build", "verify-build", "database", "cluster", "start", "start-demo", "check", "graph",
-                   "metrics", "reset"):
+                   "dashboard", "metrics", "reset"):
         commands.add_parser(action)
     clean = commands.add_parser("cleanup")
     clean.add_argument("--volumes", action="store_true")
@@ -610,10 +624,9 @@ def main():
             show_metrics()
         elif args.action == "graph":
             import graph_view
-            response = get_json(api() + "/computation")
-            if response.get("success") is not True:
-                raise RuntimeError(f"Graph inspection failed: {response}")
-            print(graph_view.render(response["data"], INSTANCE))
+            print(graph_view.render(instance("definition"), instance("runtime"), INSTANCE))
+        elif args.action == "dashboard":
+            dashboard()
         elif args.action == "cleanup":
             cleanup(args.volumes)
         elif args.action == "roll":

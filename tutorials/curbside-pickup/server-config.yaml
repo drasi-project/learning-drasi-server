@@ -21,14 +21,14 @@
 #
 # Six continuous queries feed the dashboard. Four are simple filtered lists
 # (orders-preparing, orders-ready, vehicles-parking, vehicles-curbside) that
-# split the orders and vehicles by state so a row moves between panels as it
+# split the orders and vehicles by state so a row moves between tables as it
 # changes; two consume the shared pickup-state join by license plate:
 #   - delivery : an order is 'ready' AND its driver's vehicle is at 'Curbside'
 #   - delay    : a driver has waited at 'Curbside' for over 10s while the order
 #                is still being prepared (uses the temporal drasi.trueFor)
 #
-# The dashboard reaction renders all six, live, in one "Curbside Pickup"
-# dashboard at http://localhost:3000 - no application code to write.
+# The `dashboard` SSE reaction serves all six to the live dashboard page
+# (python3 scripts/demo.py dashboard) - no application code to write.
 # =============================================================================
 
 apiVersion: drasi.io/v1
@@ -40,404 +40,262 @@ persistConfig: false
 # scripts/demo.py loads only the hash-checked local Server/Core build bundle.
 autoInstallPlugins: false
 
+instances:
+  - definition:
+      version: 1
+      instance:
+        id: curbside-pickup-server
+
+      # Every query keeps its indexes, results and pending timers on disk
+      # (RocksDB, under .runtime/data). After a restart, the sources and the
+      # queries resume from their saved positions in the PostgreSQL slot and
+      # the MySQL binlog, and a driver's wait keeps its original start time.
+      storage:
+        durable:
+          kind: drasi.rocksdb/indexes
+          config:
+            path: ./data/durable
+      defaults:
+        storage:
+          transformers: durable
+
 # =============================================================================
 # Sources
 # =============================================================================
-instances:
-  - id: curbside-pickup-server
-    # Store every query's indexes, results and pending timers on disk (RocksDB,
-    # under .runtime/data). After a restart, queries resume from their saved
-    # positions in the PostgreSQL slot and MySQL binlog, and a driver's wait
-    # keeps its original start time.
-    persistIndex: true
-    sources:
-      # Retail Operations - PostgreSQL source: the customer orders.
-      - kind: postgres
-        id: 8ec619dc-7515-4721-929a-be905090ded2
-        name: retail-ops
-        autoStart: true
+      sources:
+        # Retail Operations - PostgreSQL source: the customer orders.
+        retail-ops:
+          kind: drasi.postgres/changes
+          storage: durable
+          bootstrap:
+            provider: retail-ops-bootstrap
+          config:
+            host: ${env:POSTGRES_HOST:-127.0.0.1}
+            port: ${env:POSTGRES_PORT:-5742}
+            database: RetailOperations
+            user: drasi_user
+            password: ${env:POSTGRES_PASSWORD}
+            sslMode: disable
+            # The publication is created by database/postgres-init.sql; the
+            # source creates and owns its replication slot.
+            publication: drasi_curbside_pub
+            coordinatedSnapshot: true
+            persistent: true
+            # Lower-case/unquoted so the node label matches (o:orders).
+            tables: [orders]
+            tableKeys:
+              - table: orders
+                keyColumns: [id]
 
-        host: "${POSTGRES_HOST:-localhost}"
-        port: ${POSTGRES_PORT:-5742}
-        database: "${POSTGRES_DATABASE:-RetailOperations}"
-        user: "${POSTGRES_USER:-drasi_user}"
-        password: "${POSTGRES_PASSWORD:-drasi_password}"
-        sslMode: prefer
+        # Physical Operations - MySQL source: the pickup vehicles.
+        # The MySQL source captures changes by streaming the binary log (binlog),
+        # so database/docker-compose.yml starts MySQL with ROW-based logging and
+        # full row images and metadata. `drasi.mysql/transactions` publishes each
+        # MySQL transaction whole and keeps its binlog position in the durable
+        # store.
+        physical-ops:
+          kind: drasi.mysql/transactions
+          storage: durable
+          bootstrap:
+            provider: physical-ops-bootstrap
+          config:
+            host: ${env:MYSQL_HOST:-127.0.0.1}
+            port: ${env:MYSQL_PORT:-3309}
+            database: PhysicalOperations
+            user: drasi_user
+            password: ${env:MYSQL_PASSWORD}
+            # The tutorial MySQL container does not enable TLS.
+            sslMode: disable
+            # Each query starts from a consistent snapshot of the table, taken
+            # by the paired bootstrap provider.
+            startFrom: snapshot
+            # The node label is the table name `vehicles`, matching (v:vehicles).
+            tables: [vehicles]
+            tableKeys:
+              - table: vehicles
+                keyColumns: [plate]
 
-        # Table to monitor. Lower-case/unquoted so the node label matches (o:orders).
-        tables:
-          - orders
-
-        # The publication is created by database/postgres-init.sql; the slot is
-        # created automatically by the source on startup (with a consistent
-        # snapshot), so the seeded rows are bootstrapped once and not double-counted.
-        slotName: drasi_curbside_slot
-        publicationName: drasi_curbside_pub
-
-        # Primary key, so Drasi can track row identity across changes.
-        tableKeys:
-          - table: orders
-            keyColumns:
-              - id
-
-        # Bootstrap provider loads the existing orders on startup.
-        bootstrapProvider:
-          kind: postgres
-
-      # Physical Operations - MySQL source: the pickup vehicles.
-      # The MySQL source captures changes by streaming the binary log (binlog), so
-      # database/docker-compose.yml starts MySQL with ROW-based logging, full row
-      # images/metadata and GTID mode.
-      - kind: mysql
-        id: a0eeaced-9965-47f4-b6c4-20080fb188a9
-        name: physical-ops
-        autoStart: true
-
-        host: "${MYSQL_HOST:-localhost}"
-        port: ${MYSQL_PORT:-3309}
-        database: "${MYSQL_DATABASE:-PhysicalOperations}"
-        user: "${MYSQL_USER:-drasi_user}"
-        password: "${MYSQL_PASSWORD:-drasi_password}"
-        # The tutorial MySQL container does not enable TLS; disable it so the source
-        # connects in plaintext (the client otherwise negotiates TLS and fails).
-        sslMode: disabled
-
-        # Table to monitor. The node label is the table name `vehicles`, matching
-        # (v:vehicles) in the queries.
-        tables:
-          - vehicles
-
-        # Primary key, so Drasi can track row identity across changes.
-        tableKeys:
-          - table: vehicles
-            keyColumns:
-              - plate
-
-        # Bootstrap provider loads the existing vehicles on startup. Unlike the
-        # PostgreSQL bootstrap provider (which reuses the source connection), the
-        # MySQL bootstrap provider takes its own connection settings. Note it does
-        # not accept an sslMode field.
-        bootstrapProvider:
-          kind: mysql
-          host: "${MYSQL_HOST:-localhost}"
-          port: ${MYSQL_PORT:-3309}
-          database: "${MYSQL_DATABASE:-PhysicalOperations}"
-          user: "${MYSQL_USER:-drasi_user}"
-          password: "${MYSQL_PASSWORD:-drasi_password}"
-          tables:
-            - vehicles
-          tableKeys:
-            - table: vehicles
-              keyColumns:
-                - plate
+      bootstrapProviders:
+        # Each is paired with its source and reads the source's own settings.
+        retail-ops-bootstrap:
+          kind: drasi.postgres/coordinated-changes-bootstrap
+        physical-ops-bootstrap:
+          kind: drasi.mysql/coordinated-bootstrap
 
 # =============================================================================
 # Continuous Queries
 # =============================================================================
 # Six queries feed the dashboard:
-#   - orders-preparing  : orders not yet ready (the "Preparing" panel)
-#   - orders-ready      : orders ready for pickup (the "Ready" panel)
-#   - vehicles-parking  : vehicles in the lot (the "Parking" panel)
-#   - vehicles-curbside : vehicles at the curb (the "Curbside" panel)
+#   - orders-preparing  : orders not yet ready
+#   - orders-ready      : orders ready for pickup
+#   - vehicles-parking  : vehicles in the lot
+#   - vehicles-curbside : vehicles at the curb
 #   - delivery          : matched orders - ready AND at the curbside
 #   - delay             : delayed orders - at the curbside too long while not ready
 # pickup-state declares PICKUP_BY once and emits Pickup nodes for both decisions.
-    queries:
-      # orders-preparing: orders still being prepared (status != 'ready'). As soon as
-      # an order becomes 'ready' it drops out of this result and appears in
-      # orders-ready - so the order visibly moves between the two dashboard panels.
-      - id: 06d6824e-99a3-4c61-9961-78d59d6da38a
-        name: orders-preparing
-        autoStart: true
-        queryLanguage: Cypher
-        inputs:
-          - component: retail-ops
-            nodes:
-              - orders
-        query: |
-          MATCH
-            (o:orders)
-          WHERE o.status <> 'ready'
-          RETURN
-            o.id AS id,
-            o.id AS orderId,
-            o.customer_name AS customerName,
-            o.driver_name AS driverName,
-            o.plate AS plate,
-            o.status AS status
+      transformers:
+        # orders-preparing: orders still being prepared (status != 'ready'). As
+        # soon as an order becomes 'ready' it drops out of this result and
+        # appears in orders-ready - so the order visibly moves between tables.
+        orders-preparing:
+          kind: drasi.query/indexed
+          inputs: [retail-ops]
+          config:
+            query: |
+              MATCH
+                (o:orders)
+              WHERE o.status <> 'ready'
+              RETURN
+                o.id AS id,
+                o.id AS orderId,
+                o.customer_name AS customerName,
+                o.driver_name AS driverName,
+                o.plate AS plate,
+                o.status AS status
 
-      # orders-ready: orders that are ready for pickup (status = 'ready').
-      - id: 56a7465f-c326-4827-a270-8411277a8012
-        name: orders-ready
-        autoStart: true
-        queryLanguage: Cypher
-        inputs:
-          - component: retail-ops
-            nodes:
-              - orders
-        query: |
-          MATCH
-            (o:orders)
-          WHERE o.status = 'ready'
-          RETURN
-            o.id AS id,
-            o.id AS orderId,
-            o.customer_name AS customerName,
-            o.driver_name AS driverName,
-            o.plate AS plate,
-            o.status AS status
+        # orders-ready: orders that are ready for pickup (status = 'ready').
+        orders-ready:
+          kind: drasi.query/indexed
+          inputs: [retail-ops]
+          config:
+            query: |
+              MATCH
+                (o:orders)
+              WHERE o.status = 'ready'
+              RETURN
+                o.id AS id,
+                o.id AS orderId,
+                o.customer_name AS customerName,
+                o.driver_name AS driverName,
+                o.plate AS plate,
+                o.status AS status
 
-      # vehicles-parking: vehicles still in the parking lot (location = 'Parking').
-      # When a driver pulls up to the curb the vehicle drops out of this result and
-      # appears in vehicles-curbside - so the car visibly moves between the panels.
-      - id: ad563c5b-aa09-440d-8900-ed99bebd5ab5
-        name: vehicles-parking
-        autoStart: true
-        queryLanguage: Cypher
-        inputs:
-          - component: physical-ops
-            nodes:
-              - vehicles
-        query: |
-          MATCH
-            (v:vehicles)
-          WHERE v.location = 'Parking'
-          RETURN
-            v.plate AS id,
-            v.plate AS plate,
-            v.make AS make,
-            v.model AS model,
-            v.color AS color,
-            v.location AS location
+        # vehicles-parking: vehicles still in the parking lot. When a driver
+        # pulls up to the curb the vehicle drops out of this result and appears
+        # in vehicles-curbside.
+        vehicles-parking:
+          kind: drasi.query/indexed
+          inputs: [physical-ops]
+          config:
+            query: |
+              MATCH
+                (v:vehicles)
+              WHERE v.location = 'Parking'
+              RETURN
+                v.plate AS id,
+                v.plate AS plate,
+                v.make AS make,
+                v.model AS model,
+                v.color AS color,
+                v.location AS location
 
-      # vehicles-curbside: vehicles waiting at the curb (location = 'Curbside').
-      - id: 33aec50d-09b2-49e0-9738-496ce44e6406
-        name: vehicles-curbside
-        autoStart: true
-        queryLanguage: Cypher
-        inputs:
-          - component: physical-ops
-            nodes:
-              - vehicles
-        query: |
-          MATCH
-            (v:vehicles)
-          WHERE v.location = 'Curbside'
-          RETURN
-            v.plate AS id,
-            v.plate AS plate,
-            v.make AS make,
-            v.model AS model,
-            v.color AS color,
-            v.location AS location
+        # vehicles-curbside: vehicles waiting at the curb (location = 'Curbside').
+        vehicles-curbside:
+          kind: drasi.query/indexed
+          inputs: [physical-ops]
+          config:
+            query: |
+              MATCH
+                (v:vehicles)
+              WHERE v.location = 'Curbside'
+              RETURN
+                v.plate AS id,
+                v.plate AS plate,
+                v.make AS make,
+                v.model AS model,
+                v.color AS color,
+                v.location AS location
 
-      # Calculate the cross-database join once, then fan out to both decisions.
-      - id: 5bc81ea8-a74d-426a-a148-b0817a4dd0f4
-        name: pickup-state
-        autoStart: true
-        queryLanguage: Cypher
-        result:
-          label: Pickup
-        inputs:
-          - component: physical-ops
-            nodes:
-              - vehicles
-          - component: retail-ops
-            nodes:
-              - orders
-        joins:
-          - id: PICKUP_BY
-            keys:
-              - label: vehicles
-                property: plate
-              - label: orders
-                property: plate
-        query: |
-          MATCH
-            (o:orders)-[:PICKUP_BY]->(v:vehicles)
-          RETURN
-            o.id AS id,
-            o.id AS orderId,
-            o.status AS orderStatus,
-            o.customer_name AS customerName,
-            o.driver_name AS driverName,
-            o.plate AS vehicleId,
-            v.make AS vehicleMake,
-            v.model AS vehicleModel,
-            v.color AS vehicleColor,
-            v.location AS vehicleLocation,
-            drasi.changeDateTime(v) AS waitingSinceTimestamp,
-            drasi.listMax([drasi.changeDateTime(o), drasi.changeDateTime(v)]) AS readyTimestamp
+        # Calculate the cross-database join once, then fan out to both decisions.
+        pickup-state:
+          kind: drasi.query/indexed
+          inputs: [physical-ops, retail-ops]
+          config:
+            joins:
+              - id: PICKUP_BY
+                keys:
+                  - {label: vehicles, property: plate}
+                  - {label: orders, property: plate}
+            query: |
+              MATCH
+                (o:orders)-[:PICKUP_BY]->(v:vehicles)
+              RETURN
+                o.id AS id,
+                o.id AS orderId,
+                o.status AS orderStatus,
+                o.customer_name AS customerName,
+                o.driver_name AS driverName,
+                o.plate AS vehicleId,
+                v.make AS vehicleMake,
+                v.model AS vehicleModel,
+                v.color AS vehicleColor,
+                v.location AS vehicleLocation,
+                drasi.changeDateTime(v) AS waitingSinceTimestamp,
+                drasi.listMax([drasi.changeDateTime(o), drasi.changeDateTime(v)]) AS readyTimestamp
+            result:
+              label: Pickup
 
-      # delivery: orders that are READY whose driver has ARRIVED at the curbside.
-      - id: e0061b93-c241-40f8-8610-dba59d35461a
-        name: delivery
-        autoStart: true
-        queryLanguage: Cypher
-        inputs:
-          - component: pickup-state
-        query: |
-          MATCH (p:Pickup)
-          WHERE p.orderStatus = 'ready' AND p.vehicleLocation = 'Curbside'
-          RETURN
-            p.orderId AS id,
-            p.orderId AS orderId,
-            p.orderStatus AS orderStatus,
-            p.driverName AS driverName,
-            p.vehicleId AS vehicleId,
-            p.vehicleMake AS vehicleMake,
-            p.vehicleModel AS vehicleModel,
-            p.vehicleColor AS vehicleColor,
-            p.vehicleLocation AS vehicleLocation,
-            p.readyTimestamp AS readyTimestamp
+        # delivery: orders that are READY whose driver has ARRIVED at the curbside.
+        delivery:
+          kind: drasi.query/indexed
+          inputs: [pickup-state]
+          config:
+            query: |
+              MATCH (p:Pickup)
+              WHERE p.orderStatus = 'ready' AND p.vehicleLocation = 'Curbside'
+              RETURN
+                p.orderId AS id,
+                p.orderId AS orderId,
+                p.orderStatus AS orderStatus,
+                p.driverName AS driverName,
+                p.vehicleId AS vehicleId,
+                p.vehicleMake AS vehicleMake,
+                p.vehicleModel AS vehicleModel,
+                p.vehicleColor AS vehicleColor,
+                p.vehicleLocation AS vehicleLocation,
+                p.readyTimestamp AS readyTimestamp
 
-      # delay: a driver is at the curbside but the order is NOT yet ready, and they
-      # have been waiting for more than 10 seconds. drasi.trueFor schedules a future
-      # re-evaluation so the row appears the instant the threshold is crossed.
-      - id: 4f1542af-b5af-42a6-9766-f51bf484810e
-        name: delay
-        autoStart: true
-        queryLanguage: Cypher
-        inputs:
-          - component: pickup-state
-        # Evaluate both conditions inside trueFor so either reversal cancels the
-        # timer. Preserve the vehicle timestamp as data across the query boundary.
-        query: |
-          MATCH (p:Pickup)
-          WHERE drasi.trueFor(
-            p.orderStatus <> 'ready' AND p.vehicleLocation = 'Curbside',
-            duration({ seconds: 10 }))
-          RETURN
-            p.orderId AS orderId,
-            p.customerName AS customerName,
-            p.waitingSinceTimestamp AS waitingSinceTimestamp
+        # delay: a driver is at the curbside but the order is NOT yet ready, and
+        # they have been waiting for more than 10 seconds. drasi.trueFor
+        # schedules a future re-evaluation so the row appears the instant the
+        # threshold is crossed. Both conditions are inside trueFor so either
+        # reversal cancels the timer.
+        delay:
+          kind: drasi.query/indexed
+          inputs: [pickup-state]
+          config:
+            query: |
+              MATCH (p:Pickup)
+              WHERE drasi.trueFor(
+                p.orderStatus <> 'ready' AND p.vehicleLocation = 'Curbside',
+                duration({ seconds: 10 }))
+              RETURN
+                p.orderId AS orderId,
+                p.customerName AS customerName,
+                p.waitingSinceTimestamp AS waitingSinceTimestamp
 
 # =============================================================================
 # Reactions
 # =============================================================================
-    reactions:
-      # Dashboard reaction - serves a live web dashboard at http://localhost:3000.
-      # A single "Curbside Pickup" dashboard is seeded with six Markdown (text)
-      # widgets arranged in two rows:
-      #   🍕 Orders Preparing | 🍕 Orders Ready | 🚗 Vehicles Parking | 🚗 Vehicles Curbside
-      #   📦 Matched Orders                     | ⚠️  Delayed Orders
-      # Because the "preparing/ready" and "parking/curbside" panels are driven by
-      # filtered continuous queries, an order or vehicle disappears from one panel
-      # and appears in the other the instant its status/location changes.
-      - kind: dashboard
-        id: 680cbd42-cb8f-4570-8417-e02823e55753
-        name: curbside-dashboard
-        autoStart: true
-        queries:
-          - orders-preparing
-          - orders-ready
-          - vehicles-parking
-          - vehicles-curbside
-          - delivery
-          - delay
-        host: "${DASHBOARD_HOST:-127.0.0.1}"
-        port: ${DASHBOARD_PORT:-3000}
-        heartbeatIntervalMs: 15000
-        predefinedDashboards:
-          - id: curbside-pickup
-            name: Curbside Pickup
-            gridOptions:
-              columns: 12
-              rowHeight: 60
-              margin: 10
-            widgets:
-              # Orders being prepared (Retail Operations / PostgreSQL).
-              - id: orders-preparing
-                type: text
-                title: 🍕 Orders · Preparing
-                grid: {x: 0, y: 0, w: 3, h: 4}
-                config:
-                  queryId: 06d6824e-99a3-4c61-9961-78d59d6da38a
-                  template: |
-                    {{#if count}}
-                    {{#each rows}}
-                    - 🍕 Order **{{this.orderId}}** — {{this.customerName}} — plate `{{this.plate}}`
-                    {{/each}}
-                    {{else}}
-                    _No orders being prepared._
-                    {{/if}}
-
-              # Orders ready for pickup (Retail Operations / PostgreSQL).
-              - id: orders-ready
-                type: text
-                title: 🍕 Orders · Ready
-                grid: {x: 3, y: 0, w: 3, h: 4}
-                config:
-                  queryId: 56a7465f-c326-4827-a270-8411277a8012
-                  template: |
-                    {{#if count}}
-                    {{#each rows}}
-                    - ✅ Order **{{this.orderId}}** — {{this.customerName}} — plate `{{this.plate}}`
-                    {{/each}}
-                    {{else}}
-                    _No orders ready for pickup._
-                    {{/if}}
-
-              # Vehicles in the parking lot (Physical Operations / MySQL).
-              - id: vehicles-parking
-                type: text
-                title: 🚗 Vehicles · Parking
-                grid: {x: 6, y: 0, w: 3, h: 4}
-                config:
-                  queryId: ad563c5b-aa09-440d-8900-ed99bebd5ab5
-                  template: |
-                    {{#if count}}
-                    {{#each rows}}
-                    - 🚗 `{{this.plate}}` — {{this.color}} {{this.make}} {{this.model}}
-                    {{/each}}
-                    {{else}}
-                    _No vehicles in the parking lot._
-                    {{/if}}
-
-              # Vehicles waiting at the curb (Physical Operations / MySQL).
-              - id: vehicles-curbside
-                type: text
-                title: 🚗 Vehicles · Curbside
-                grid: {x: 9, y: 0, w: 3, h: 4}
-                config:
-                  queryId: 33aec50d-09b2-49e0-9738-496ce44e6406
-                  template: |
-                    {{#if count}}
-                    {{#each rows}}
-                    - 🚙 `{{this.plate}}` — {{this.color}} {{this.make}} {{this.model}}
-                    {{/each}}
-                    {{else}}
-                    _No vehicles at the curb._
-                    {{/if}}
-
-              # Matched orders (delivery query): ready AND at the curbside.
-              - id: matched-orders
-                type: text
-                title: 📦 Matched Orders (ready + at curbside)
-                grid: {x: 0, y: 4, w: 6, h: 4}
-                config:
-                  queryId: e0061b93-c241-40f8-8610-dba59d35461a
-                  template: |
-                    {{#if count}}
-                    {{#each rows}}
-                    - 📦 Order **{{this.orderId}}** — driver **{{this.driverName}}** — {{this.vehicleColor}} {{this.vehicleMake}} {{this.vehicleModel}} (`{{this.vehicleId}}`) at the **Curbside**
-                    {{/each}}
-                    {{else}}
-                    ⏳ _No orders ready with a driver at the curbside._
-                    {{/if}}
-
-              # Delayed orders (delay query): waiting at the curbside for over 10s.
-              - id: delayed-orders
-                type: text
-                title: ⚠️ Delayed Orders (waiting > 10s, not ready)
-                grid: {x: 6, y: 4, w: 6, h: 4}
-                config:
-                  queryId: 4f1542af-b5af-42a6-9766-f51bf484810e
-                  template: |
-                    {{#if count}}
-                    {{#each rows}}
-                    - ⚠️ Order **{{this.orderId}}** — **{{this.customerName}}** — waiting since {{this.waitingSinceTimestamp}}
-                    {{/each}}
-                    {{else}}
-                    ✅ _No delayed orders._
-                    {{/if}}
+      reactions:
+        # SSE reaction - serves all six queries to the dashboard page:
+        # GET /snapshot/<query> returns a query's current rows and GET /events
+        # streams every change. Because the "preparing/ready" and
+        # "parking/curbside" tables are driven by filtered continuous queries, an
+        # order or vehicle leaves one table and appears in the other the instant
+        # its status or location changes.
+        dashboard:
+          kind: drasi.network/sse-reaction
+          inputs:
+            - orders-preparing
+            - orders-ready
+            - vehicles-parking
+            - vehicles-curbside
+            - delivery
+            - delay
+          config:
+            host: 127.0.0.1
+            port: ${env:DASHBOARD_SSE_PORT:-8481}
+            heartbeatIntervalMs: 15000
+            # The dashboard page's origin; scripts/demo.py sets it from DASHBOARD_PORT.
+            corsAllowedOrigins: ["${env:DASHBOARD_ORIGIN:-http://127.0.0.1:3000}"]

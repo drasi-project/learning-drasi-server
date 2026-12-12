@@ -19,8 +19,8 @@
 #
 # It models a smart building (Building -> Floor -> Room) stored in PostgreSQL.
 # Each Room has temperature, humidity and co2 readings. Six continuous queries
-# compute room/floor/building comfort levels and alerts, and the dashboard
-# reaction renders them live (no bespoke web UI required).
+# compute room/floor/building comfort levels and alerts. An SSE reaction serves
+# them to the live dashboard page, and a Log reaction prints alert activity.
 # =============================================================================
 
 apiVersion: drasi.io/v1
@@ -35,55 +35,60 @@ enableUi: false
 autoInstallPlugins: false
 
 instances:
-  - id: building-comfort-server
-    # Store every query's indexes and results on disk (RocksDB, under
-    # .runtime/data). After a restart, queries resume from their saved
-    # position in the replication slot instead of reading every row again.
-    persistIndex: true
+  - definition:
+      version: 1
+      instance:
+        id: building-comfort-server
+
+      # Every query keeps its indexes and results on disk (RocksDB, under
+      # .runtime/data). After a restart, the Source and the queries resume
+      # from their saved positions instead of reading every row again.
+      storage:
+        durable:
+          kind: drasi.rocksdb/indexes
+          config:
+            path: ./data/durable
+      defaults:
+        storage:
+          transformers: durable
 
 # =============================================================================
-# Sources
+# Source
 # =============================================================================
-    sources:
-      - kind: postgres
-        id: eb634274-874f-4ca9-827f-ec4b57625581
-        name: building-facilities
-        autoStart: true
+      sources:
+        building-facilities:
+          kind: drasi.postgres/changes
+          storage: durable
+          bootstrap:
+            provider: building-facilities-bootstrap
+          config:
+            host: ${env:POSTGRES_HOST:-127.0.0.1}
+            port: ${env:POSTGRES_PORT:-5732}
+            database: building_comfort
+            user: drasi_user
+            password: ${env:POSTGRES_PASSWORD}
+            sslMode: disable
+            # The publication created by database/init.sql. The Source creates
+            # and owns its replication slot.
+            publication: drasi_building_comfort_pub
+            coordinatedSnapshot: true
+            persistent: true
+            # Tables to read. The names are case-sensitive and PascalCase so the
+            # node labels match the Cypher queries ((r:Room), (f:Floor), (b:Building)).
+            tables: [Building, Floor, Room]
+            tableKeys:
+              - table: Building
+                keyColumns: [id]
+              - table: Floor
+                keyColumns: [id]
+              - table: Room
+                keyColumns: [id]
 
-        # Connection settings.
-        host: "${POSTGRES_HOST:-localhost}"
-        port: ${POSTGRES_PORT:-5732}
-        database: "${POSTGRES_DATABASE:-building_comfort}"
-        user: "${POSTGRES_USER:-drasi_user}"
-        password: "${POSTGRES_PASSWORD:-drasi_password}"
-        sslMode: prefer
-
-        # Tables to monitor. The names are case-sensitive and PascalCase so the
-        # node labels match the Cypher queries ((r:Room), (f:Floor), (b:Building)).
-        tables:
-          - Building
-          - Floor
-          - Room
-
-        # Replication settings.
-        slotName: drasi_building_comfort_slot
-        publicationName: drasi_building_comfort_pub
-
-        # Primary key configuration for change tracking.
-        tableKeys:
-          - table: Building
-            keyColumns:
-              - id
-          - table: Floor
-            keyColumns:
-              - id
-          - table: Room
-            keyColumns:
-              - id
-
-        # Bootstrap provider loads existing rows on startup.
-        bootstrapProvider:
-          kind: postgres
+      bootstrapProviders:
+        # Paired with building-facilities: reads the existing rows with the
+        # Source's own settings.
+        building-facilities-bootstrap:
+          kind: drasi.postgres/coordinated-changes-bootstrap
 
 # =============================================================================
 # Continuous Queries
@@ -91,281 +96,168 @@ instances:
 # The room query declares the physical joins once:
 #   PART_OF_FLOOR    : Room.floor_id    -> Floor.id
 #   PART_OF_BUILDING : Floor.building_id -> Building.id
-# Its ordinary result nodes feed floor averages, then building averages.
-# Each alert query consumes the corresponding level's result nodes.
-    queries:
-      # Query 1: shared room comfort and hierarchy for rollups, alerts and display.
-      - id: fc6b056c-0407-41e6-a7d2-19e579239be9
-        name: room-comfort
-        autoStart: true
-        queryLanguage: Cypher
-        result:
-          label: RoomComfort
-        query: |
-          MATCH
-            (r:Room)-[:PART_OF_FLOOR]->(f:Floor)-[:PART_OF_BUILDING]->(b:Building)
-          WITH
-            r, f, b,
-            floor( 50 + (r.temperature - 72) + (r.humidity - 42) + CASE WHEN r.co2 > 500 THEN (r.co2 - 500) / 25 ELSE 0 END ) AS ComfortLevel
-          RETURN
-            r.id AS RoomId,
-            r.name AS RoomName,
-            f.id AS FloorId,
-            f.name AS FloorName,
-            b.id AS BuildingId,
-            b.name AS BuildingName,
-            r.temperature AS Temperature,
-            r.humidity AS Humidity,
-            r.co2 AS CO2,
-            ComfortLevel
-        inputs:
-          - component: building-facilities
-            nodes:
-              - Room
-              - Floor
-              - Building
-        joins:
-          - id: PART_OF_FLOOR
-            keys:
-              - label: Room
-                property: floor_id
-              - label: Floor
-                property: id
-          - id: PART_OF_BUILDING
-            keys:
-              - label: Floor
-                property: building_id
-              - label: Building
-                property: id
+# Its result nodes feed floor averages, then building averages. Each alert
+# query reads the corresponding level's result nodes.
+      transformers:
+        # Query 1: shared room comfort and hierarchy for rollups, alerts and display.
+        room-comfort:
+          kind: drasi.query/indexed
+          inputs: [building-facilities]
+          config:
+            query: |
+              MATCH
+                (r:Room)-[:PART_OF_FLOOR]->(f:Floor)-[:PART_OF_BUILDING]->(b:Building)
+              WITH
+                r, f, b,
+                floor( 50 + (r.temperature - 72) + (r.humidity - 42) + CASE WHEN r.co2 > 500 THEN (r.co2 - 500) / 25 ELSE 0 END ) AS ComfortLevel
+              RETURN
+                r.id AS RoomId,
+                r.name AS RoomName,
+                f.id AS FloorId,
+                f.name AS FloorName,
+                b.id AS BuildingId,
+                b.name AS BuildingName,
+                r.temperature AS Temperature,
+                r.humidity AS Humidity,
+                r.co2 AS CO2,
+                ComfortLevel
+            joins:
+              - id: PART_OF_FLOOR
+                keys:
+                  - {label: Room, property: floor_id}
+                  - {label: Floor, property: id}
+              - id: PART_OF_BUILDING
+                keys:
+                  - {label: Floor, property: building_id}
+                  - {label: Building, property: id}
+            result:
+              label: RoomComfort
 
-      # Query 2: per-floor comfort, calculated from shared room results.
-      - id: 4fc5870a-7f57-4cbf-80a4-229dc4586535
-        name: floor-comfort-level-calc
-        autoStart: true
-        queryLanguage: Cypher
-        result:
-          label: FloorComfort
-        query: |
-          MATCH (r:RoomComfort)
-          RETURN
-            r.FloorId AS FloorId,
-            r.FloorName AS FloorName,
-            r.BuildingId AS BuildingId,
-            r.BuildingName AS BuildingName,
-            avg(r.ComfortLevel) AS ComfortLevel
-        inputs:
-          - room-comfort
+        # Query 2: per-floor comfort, calculated from shared room results.
+        floor-comfort-level-calc:
+          kind: drasi.query/indexed
+          inputs: [room-comfort]
+          config:
+            query: |
+              MATCH (r:RoomComfort)
+              RETURN
+                r.FloorId AS FloorId,
+                r.FloorName AS FloorName,
+                r.BuildingId AS BuildingId,
+                r.BuildingName AS BuildingName,
+                avg(r.ComfortLevel) AS ComfortLevel
+            result:
+              label: FloorComfort
 
-      # Query 3: overall building comfort (avg of floor averages, not room-weighted).
-      - id: a9955885-c056-4547-9460-cd5e3b48804c
-        name: building-comfort-level-calc
-        autoStart: true
-        queryLanguage: Cypher
-        result:
-          label: BuildingComfort
-        query: |
-          MATCH (f:FloorComfort)
-          RETURN
-            f.BuildingId AS BuildingId,
-            f.BuildingName AS BuildingName,
-            avg(f.ComfortLevel) AS ComfortLevel
-        inputs:
-          - floor-comfort-level-calc
+        # Query 3: overall building comfort (avg of floor averages, not room-weighted).
+        building-comfort-level-calc:
+          kind: drasi.query/indexed
+          inputs: [floor-comfort-level-calc]
+          config:
+            query: |
+              MATCH (f:FloorComfort)
+              RETURN
+                f.BuildingId AS BuildingId,
+                f.BuildingName AS BuildingName,
+                avg(f.ComfortLevel) AS ComfortLevel
+            result:
+              label: BuildingComfort
 
-      # Query 4: rooms outside the comfortable band (40-50).
-      - id: c0633cf1-cf23-42e5-80c3-5b5b7d8cd983
-        name: room-alert
-        autoStart: true
-        queryLanguage: Cypher
-        result:
-          label: RoomAlert
-        query: |
-          MATCH (r:RoomComfort)
-          WHERE r.ComfortLevel < 40 OR r.ComfortLevel > 50
-          RETURN
-            r.RoomId AS RoomId,
-            r.RoomName AS RoomName,
-            r.ComfortLevel AS ComfortLevel
-        inputs:
-          - room-comfort
+        # Query 4: rooms outside the comfortable band (40-50).
+        room-alert:
+          kind: drasi.query/indexed
+          inputs: [room-comfort]
+          config:
+            query: |
+              MATCH (r:RoomComfort)
+              WHERE r.ComfortLevel < 40 OR r.ComfortLevel > 50
+              RETURN
+                r.RoomId AS RoomId,
+                r.RoomName AS RoomName,
+                r.ComfortLevel AS ComfortLevel
+            result:
+              label: RoomAlert
 
-      # Query 5: floors whose average comfort is outside 40-50.
-      - id: 2af6308b-731f-4cbb-bdca-edf6dfb77d42
-        name: floor-alert
-        autoStart: true
-        queryLanguage: Cypher
-        result:
-          label: FloorAlert
-        query: |
-          MATCH (f:FloorComfort)
-          WHERE f.ComfortLevel < 40 OR f.ComfortLevel > 50
-          RETURN
-            f.FloorId AS FloorId,
-            f.FloorName AS FloorName,
-            f.ComfortLevel AS ComfortLevel
-        inputs:
-          - floor-comfort-level-calc
+        # Query 5: floors whose average comfort is outside 40-50.
+        floor-alert:
+          kind: drasi.query/indexed
+          inputs: [floor-comfort-level-calc]
+          config:
+            query: |
+              MATCH (f:FloorComfort)
+              WHERE f.ComfortLevel < 40 OR f.ComfortLevel > 50
+              RETURN
+                f.FloorId AS FloorId,
+                f.FloorName AS FloorName,
+                f.ComfortLevel AS ComfortLevel
+            result:
+              label: FloorAlert
 
-      # Query 6: the building when its overall comfort is outside 40-50.
-      - id: fa96e5c9-706c-4aeb-a7ec-b31d38207f26
-        name: building-alert
-        autoStart: true
-        queryLanguage: Cypher
-        result:
-          label: BuildingAlert
-        query: |
-          MATCH (b:BuildingComfort)
-          WHERE b.ComfortLevel < 40 OR b.ComfortLevel > 50
-          RETURN
-            b.BuildingId AS BuildingId,
-            b.BuildingName AS BuildingName,
-            b.ComfortLevel AS ComfortLevel
-        inputs:
-          - building-comfort-level-calc
+        # Query 6: the building when its overall comfort is outside 40-50.
+        building-alert:
+          kind: drasi.query/indexed
+          inputs: [building-comfort-level-calc]
+          config:
+            query: |
+              MATCH (b:BuildingComfort)
+              WHERE b.ComfortLevel < 40 OR b.ComfortLevel > 50
+              RETURN
+                b.BuildingId AS BuildingId,
+                b.BuildingName AS BuildingName,
+                b.ComfortLevel AS ComfortLevel
+            result:
+              label: BuildingAlert
 
 # =============================================================================
 # Reactions
 # =============================================================================
-    reactions:
-      # Dashboard reaction - serves a live web dashboard at http://localhost:3000.
-      # The "Building Comfort" dashboard is seeded on first startup. It is built
-      # mostly from markdown (text) widgets that use the reaction's Handlebars
-      # helpers to recreate the Building -> Floor -> Room comfort view.
-      - kind: dashboard
-        id: 16e3bc1a-48d2-40f9-8019-a4f8d5c16487
-        name: building-comfort-dashboard
-        autoStart: true
-        queries:
-          - room-comfort
-          - building-comfort-level-calc
-          - floor-comfort-level-calc
-          - room-alert
-          - floor-alert
-          - building-alert
-        host: "${DASHBOARD_HOST:-127.0.0.1}"
-        port: ${DASHBOARD_PORT:-3000}
-        heartbeatIntervalMs: 15000
-        predefinedDashboards:
-          - id: building-comfort
-            name: Building Comfort
-            gridOptions:
-              columns: 12
-              rowHeight: 60
-              margin: 10
-            widgets:
-              # Centerpiece: the live building view, grouped by floor.
-              - id: building-view
-                type: text
-                title: Building Comfort
-                grid: {x: 0, y: 0, w: 8, h: 10}
-                config:
-                  queryId: fc6b056c-0407-41e6-a7d2-19e579239be9
-                  template: |
-                    # {{#if count}}{{rows.0.BuildingName}}{{else}}Waiting for data...{{/if}}
+      reactions:
+        # SSE reaction - serves every query to the dashboard page
+        # (python3 scripts/demo.py dashboard): GET /snapshot/<query> returns a
+        # query's current rows and GET /events streams every change.
+        dashboard:
+          kind: drasi.network/sse-reaction
+          inputs:
+            - room-comfort
+            - floor-comfort-level-calc
+            - building-comfort-level-calc
+            - room-alert
+            - floor-alert
+            - building-alert
+          config:
+            host: 127.0.0.1
+            port: ${env:DASHBOARD_SSE_PORT:-8381}
+            heartbeatIntervalMs: 15000
+            # The dashboard page's origin, which reads the reaction cross-origin;
+            # scripts/demo.py sets it from DASHBOARD_PORT.
+            corsAllowedOrigins: ["${env:DASHBOARD_ORIGIN:-http://127.0.0.1:3000}"]
 
-                    {{#groupBy rows "FloorName"}}
-                    ### {{@key}}
-                    {{#each this}}
-                    - **{{this.RoomName}}** — comfort **{{this.ComfortLevel}}** {{#if (gt this.ComfortLevel 50)}}🔴 too hot{{else}}{{#if (lt this.ComfortLevel 40)}}🔵 too cold{{else}}🟢 comfortable{{/if}}{{/if}}  ·  🌡️ {{this.Temperature}}°F  💧 {{this.Humidity}}%  🫧 {{this.CO2}} ppm
-                    {{/each}}
-
-                    {{/groupBy}}
-
-              # Read the building rollup directly, including unequal floor sizes.
-              - id: building-kpi
-                type: kpi
-                title: Building Comfort
-                grid: {x: 8, y: 0, w: 4, h: 2}
-                config:
-                  queryId: a9955885-c056-4547-9460-cd5e3b48804c
-                  valueField: ComfortLevel
-                  aggregation: last
-                  label: Comfort Level
-
-              # Overall building comfort on a gauge (good band is 40-50).
-              - id: building-gauge
-                type: gauge
-                title: Building Comfort Gauge
-                grid: {x: 8, y: 2, w: 4, h: 4}
-                config:
-                  queryId: a9955885-c056-4547-9460-cd5e3b48804c
-                  valueField: ComfortLevel
-                  aggregation: last
-                  min: 0
-                  max: 100
-
-              # Active comfort alerts (only firing rooms appear here).
-              - id: comfort-alerts
-                type: text
-                title: Comfort Alerts
-                grid: {x: 8, y: 6, w: 4, h: 4}
-                config:
-                  queryId: c0633cf1-cf23-42e5-80c3-5b5b7d8cd983
-                  template: |
-                    {{#if count}}
-                    {{#each rows}}
-                    - ⚠️ **{{this.RoomName}}** (`{{this.RoomId}}`) — comfort **{{this.ComfortLevel}}**
-                    {{/each}}
-                    {{else}}
-                    ✅ All rooms are comfortable.
-                    {{/if}}
-
-              # Per-floor comfort levels.
-              - id: floor-comfort-table
-                type: table
-                title: Floor Comfort
-                grid: {x: 0, y: 10, w: 6, h: 4}
-                config:
-                  queryId: 4fc5870a-7f57-4cbf-80a4-229dc4586535
-                  columns:
-                    - FloorId
-                    - ComfortLevel
-
-              # Floors whose average comfort is outside the band.
-              - id: floor-alerts
-                type: text
-                title: Floor Alerts
-                grid: {x: 6, y: 10, w: 6, h: 4}
-                config:
-                  queryId: 2af6308b-731f-4cbb-bdca-edf6dfb77d42
-                  template: |
-                    {{#if count}}
-                    {{#each rows}}
-                    - ⚠️ **{{this.FloorName}}** (`{{this.FloorId}}`) — comfort **{{this.ComfortLevel}}**
-                    {{/each}}
-                    {{else}}
-                    ✅ All floors are comfortable.
-                    {{/if}}
-
-      # Log reaction - prints alert activity to the server console. Routes are
-      # keyed by query ID: room-alert, floor-alert and building-alert.
-      - kind: log
-        id: 45eab8b6-ae1e-4273-a761-8e35015d6ff0
-        name: console-log
-        autoStart: true
-        queries:
-          - room-alert
-          - floor-alert
-          - building-alert
-        routes:
-          c0633cf1-cf23-42e5-80c3-5b5b7d8cd983:
-            added:
-              template: "ALERT {{after.RoomName}} ({{after.RoomId}}): comfort {{after.ComfortLevel}}"
-            updated:
-              template: "ALERT {{after.RoomName}} ({{after.RoomId}}): comfort {{before.ComfortLevel}} -> {{after.ComfortLevel}}"
-            deleted:
-              template: "CLEARED {{before.RoomName}} ({{before.RoomId}}) is comfortable again"
-          2af6308b-731f-4cbb-bdca-edf6dfb77d42:
-            added:
-              template: "ALERT {{after.FloorName}} ({{after.FloorId}}): comfort {{after.ComfortLevel}}"
-            updated:
-              template: "ALERT {{after.FloorName}} ({{after.FloorId}}): comfort {{before.ComfortLevel}} -> {{after.ComfortLevel}}"
-            deleted:
-              template: "CLEARED {{before.FloorName}} ({{before.FloorId}}) is comfortable again"
-          fa96e5c9-706c-4aeb-a7ec-b31d38207f26:
-            added:
-              template: "ALERT {{after.BuildingName}} ({{after.BuildingId}}): comfort {{after.ComfortLevel}}"
-            updated:
-              template: "ALERT {{after.BuildingName}} ({{after.BuildingId}}): comfort {{before.ComfortLevel}} -> {{after.ComfortLevel}}"
-            deleted:
-              template: "CLEARED {{before.BuildingName}} ({{before.BuildingId}}) is comfortable again"
+        # Log reaction - prints alert activity to the server console. Routes
+        # are keyed by the input's name.
+        console-log:
+          kind: drasi.standard/log
+          inputs: [room-alert, floor-alert, building-alert]
+          config:
+            output: stdout
+            routes:
+              room-alert:
+                added:
+                  template: "ALERT {{after.RoomName}} ({{after.RoomId}}): comfort {{after.ComfortLevel}}"
+                updated:
+                  template: "ALERT {{after.RoomName}} ({{after.RoomId}}): comfort {{before.ComfortLevel}} -> {{after.ComfortLevel}}"
+                deleted:
+                  template: "CLEARED {{before.RoomName}} ({{before.RoomId}}) is comfortable again"
+              floor-alert:
+                added:
+                  template: "ALERT {{after.FloorName}} ({{after.FloorId}}): comfort {{after.ComfortLevel}}"
+                updated:
+                  template: "ALERT {{after.FloorName}} ({{after.FloorId}}): comfort {{before.ComfortLevel}} -> {{after.ComfortLevel}}"
+                deleted:
+                  template: "CLEARED {{before.FloorName}} ({{before.FloorId}}) is comfortable again"
+              building-alert:
+                added:
+                  template: "ALERT {{after.BuildingName}} ({{after.BuildingId}}): comfort {{after.ComfortLevel}}"
+                updated:
+                  template: "ALERT {{after.BuildingName}} ({{after.BuildingId}}): comfort {{before.ComfortLevel}} -> {{after.ComfortLevel}}"
+                deleted:
+                  template: "CLEARED {{before.BuildingName}} ({{before.BuildingId}}) is comfortable again"

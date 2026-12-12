@@ -14,7 +14,9 @@
 
 # In-cluster OpenTelemetry Collector. Mock services export here; the Collector
 # forwards the stream to Drasi Server on the host. scripts/demo.py renders the
-# owned namespace and reachable host endpoint before applying this template.
+# owned namespace and reachable host endpoint before applying this template,
+# and stores this run's OTLP token in the drasi-otlp-token Secret. The Drasi
+# OTel source accepts only exports that carry that token.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -34,6 +36,8 @@ data:
         endpoint: host.k3d.internal:14317
         tls:
           insecure: true
+        headers:
+          authorization: "Bearer ${env:DRASI_OTLP_TOKEN}"
     processors:
       batch:
         timeout: 1s
@@ -75,6 +79,12 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - --config=/etc/otelcol/relay.yaml
+          env:
+            - name: DRASI_OTLP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: drasi-otlp-token
+                  key: token
           ports:
             - name: otlp-grpc
               containerPort: 4317

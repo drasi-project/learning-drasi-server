@@ -64,14 +64,15 @@ GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO drasi_user;
 GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO drasi_user;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO drasi_user;
 
--- Create the publication for logical replication. The replication slot itself is
--- NOT created here: the Drasi PostgreSQL source creates it on startup and takes a
--- consistent snapshot, so the rows seeded below are loaded once via bootstrap and
--- are not also replayed as change events (which would double-count them).
+-- Create the publication for logical replication (inserts, updates and deletes;
+-- the PostgreSQL Source refuses a publication that publishes TRUNCATE). The
+-- replication slot is NOT created here: the Drasi PostgreSQL Source creates and
+-- owns it, and its bootstrap provider reads the rows seeded below once.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'drasi_curbside_pub') THEN
-        CREATE PUBLICATION drasi_curbside_pub FOR TABLE orders;
+        CREATE PUBLICATION drasi_curbside_pub FOR TABLE orders
+            WITH (publish = 'insert, update, delete');
     END IF;
 END
 $$;

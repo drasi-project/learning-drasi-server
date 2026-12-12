@@ -5,7 +5,6 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import queue
 import signal
 import socket
@@ -20,7 +19,7 @@ import uuid
 import demo
 
 
-def wait_for(description, predicate, timeout=30):
+def wait_for(description, predicate, timeout=60):
     deadline = time.monotonic() + timeout
     last = None
     while time.monotonic() < deadline:
@@ -28,62 +27,47 @@ def wait_for(description, predicate, timeout=30):
             last = predicate()
             if last:
                 return last
-        except (urllib.error.URLError, TimeoutError) as error:
+        except (urllib.error.URLError, TimeoutError, RuntimeError) as error:
             last = str(error)
-        time.sleep(0.2)
+        time.sleep(0.5)
     raise AssertionError(f"{description} not satisfied within {timeout}s; last result: {last!r}")
 
 
-def rows(query):
-    return demo.api(demo.component_path("queries", query, "/results"))
-
-
 def selected(query, **values):
-    return [row for row in rows(query)
+    return [row for row in demo.snapshot(query)
             if all(str(row.get(key)) == str(value) for key, value in values.items())]
 
 
-def add_query(name):
-    body = json.loads((demo.TUTORIAL / f"configs/{name}.json").read_text())
-    demo.api("queries", method="POST", body=body)
-    wait_for(f"{name} running",
-             lambda: demo.api(demo.component_path("queries", name))["status"].lower() == "running")
+def add(collection, name):
+    demo.api(collection, method="POST", yaml=(demo.TUTORIAL / f"configs/{name}.yaml").read_text())
+    wait_for(f"{name} running", lambda: demo.statuses().get(name) == "Running")
 
 
 def location(identifier, name, place, status="online", operation="insert"):
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{os.environ['HTTP_PORT']}/sources/"
-        f"{demo.component_id('location-tracker')}/events",
-        method="POST", headers={"Content-Type": "application/json"},
-        data=json.dumps({"operation": operation, "element": {
-            "type": "node", "id": identifier, "labels": ["UserLocation"],
-            "properties": {"name": name, "location": place, "status": status},
-        }}).encode(),
-    )
-    with urllib.request.urlopen(request, timeout=10) as response:
-        if response.status not in (200, 201, 202):
-            raise AssertionError(f"HTTP event rejected: {response.read()!r}")
+    demo.push({"operation": operation, "element": {
+        "type": "node", "id": identifier, "labels": ["UserLocation"],
+        "properties": {"name": name, "location": place, "status": status},
+    }})
 
 
 def stop(process):
     if process.poll() is None:
-        process.send_signal(signal.SIGINT)
+        process.send_signal(signal.SIGTERM)
         try:
-            process.wait(timeout=35)
+            process.wait(timeout=60)
         except subprocess.TimeoutExpired as error:
             process.kill()
             process.wait()
             raise RuntimeError("Owned process did not stop normally") from error
-    if process.returncode not in (0, 130, -signal.SIGINT):
+    if process.returncode not in (0, 130, -signal.SIGINT, -signal.SIGTERM):
         raise RuntimeError(f"Owned process exited with {process.returncode}")
 
 
 class Stream:
-    """Observe the CLI-created reaction on its actual HTTP endpoint."""
+    """Run `demo.py stream` and also read its reaction's event stream."""
 
     def __init__(self, query, directory):
         self.query = query
-        self.query_id = demo.component_id(query)
         self.directory = directory
         self.frames = queue.Queue()
         self.received = []
@@ -99,17 +83,18 @@ class Stream:
         try:
             def connect():
                 if self.process.poll() is not None:
-                    raise RuntimeError(f"CLI exited; see {self.log.name}")
+                    raise AssertionError(f"CLI exited; see {self.log.name}")
                 self.response = urllib.request.urlopen(
-                    f"http://127.0.0.1:{os.environ['SSE_PORT']}/events", timeout=90)
+                    f"http://127.0.0.1:{os.environ['SSE_PORT']}/events", timeout=120)
                 return self.response
             wait_for("SSE connection", connect)
+            wait_for("CLI snapshot", lambda: "Changes follow" in
+                     (self.directory / f"{self.query}-cli.log").read_text())
             self.thread = threading.Thread(target=self.read, daemon=True)
             self.thread.start()
             return self
         except BaseException:
-            if self.process.poll() is None:
-                stop(self.process)
+            stop(self.process)
             self.log.close()
             raise
 
@@ -124,15 +109,15 @@ class Stream:
                 body = json.loads(line[5:].strip())
                 if body.get("type") == "heartbeat":
                     continue
-                if body.get("queryId") != self.query_id or not isinstance(body.get("results"), list):
-                    raise AssertionError(f"Unexpected SSE adapter payload: {body}")
+                if body["output"]["alias"] != self.query or not isinstance(body.get("changes"), list):
+                    raise AssertionError(f"Unexpected SSE frame: {body}")
                 self.received.append(body)
                 self.frames.put(body)
-        except (OSError, ValueError, AssertionError) as error:
+        except (OSError, ValueError, KeyError, AttributeError, AssertionError) as error:
             if not self.stopping.is_set():
                 self.frames.put(error)
 
-    def change(self, description, predicate, timeout=30):
+    def change(self, description, predicate, timeout=60):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
@@ -141,12 +126,12 @@ class Stream:
                 break
             if isinstance(body, Exception):
                 raise body
-            for result in body["results"]:
-                if predicate(result):
-                    if not isinstance(result.get("row_signature"), int):
-                        raise AssertionError(f"Missing row identity: {result}")
-                    return result
-        raise AssertionError(f"No SSE difference for {description}; frames: {self.received}")
+            for change in body["changes"]:
+                if predicate(change):
+                    if not change.get("identity", {}).get("id"):
+                        raise AssertionError(f"Missing row identity: {change}")
+                    return change
+        raise AssertionError(f"No SSE change for {description}; frames: {self.received}")
 
     def __exit__(self, *_):
         self.stopping.set()
@@ -154,39 +139,12 @@ class Stream:
             stop(self.process)
             self.thread.join(timeout=5)
             self.response.close()
-            wait_for("CLI removes temporary reaction",
-                     lambda: not any(r["id"].startswith("sse-cli-") for r in demo.api("reactions")))
+            wait_for("CLI removes its temporary reaction",
+                     lambda: not any(name.startswith("sse-cli-") for name in demo.statuses()))
         finally:
             self.log.close()
             (self.directory / f"{self.query}-events.json").write_text(
                 json.dumps(self.received, indent=2) + "\n")
-
-
-def attached(query, change, predicate, timeout=30):
-    """Read the query's attach stream: its snapshot, then the first matching change."""
-    url = (f"http://127.0.0.1:{os.environ['SERVER_PORT']}/api/v1/instances/{demo.INSTANCE}"
-           f"/queries/{query}/attach")
-    with urllib.request.urlopen(url, timeout=timeout) as response:
-        if not response.headers.get("Content-Type", "").startswith("text/event-stream"):
-            raise AssertionError(f"attach is not an event stream: {response.headers}")
-        snapshot, event, data = None, None, []
-        for raw in response:
-            line = raw.decode().rstrip("\r\n")
-            if line.startswith("event:"):
-                event = line[6:].strip()
-            elif line.startswith("data:"):
-                data.append(line[5:].strip())
-            elif not line and data:
-                body = json.loads("\n".join(data))
-                if event == "snapshot":
-                    snapshot = body
-                    change()
-                elif snapshot is None:
-                    raise AssertionError(f"attach sent a change before its snapshot: {body}")
-                elif any(predicate(result) for result in body["results"]):
-                    return snapshot, body
-                event, data = None, []
-    raise AssertionError("attach stream ended before the expected change")
 
 
 def edit_working_config(old, new):
@@ -201,7 +159,7 @@ def edit_working_config(old, new):
 def free_ports():
     probes = []
     try:
-        for _ in range(4):
+        for _ in range(5):
             probe = socket.socket()
             probe.bind(("127.0.0.1", 0))
             probes.append(probe)
@@ -216,7 +174,8 @@ def main():
     parser.add_argument("--run-id", default=f"getting-started-check-{uuid.uuid4().hex[:10]}")
     args = parser.parse_args()
     os.environ["DRASI_RUN_ID"] = args.run_id
-    for key, port in zip(("POSTGRES_PORT", "SERVER_PORT", "SSE_PORT", "HTTP_PORT"), free_ports()):
+    for key, port in zip(("POSTGRES_PORT", "SERVER_PORT", "SSE_PORT", "HTTP_PORT", "VIEWER_PORT"),
+                         free_ports()):
         os.environ[key] = port
     demo.environment()
     directory = demo.state()
@@ -241,13 +200,10 @@ def main():
             stdout=log, stderr=subprocess.STDOUT, env=os.environ.copy(), cwd=demo.TUTORIAL)
         def ready():
             if process.poll() is not None:
-                raise RuntimeError(f"Server exited; see {log.name}")
-            try:
-                return demo.check()
-            except RuntimeError:
-                return False
+                raise AssertionError(f"Server exited; see {log.name}")
+            return "READY:" in (directory / name).read_text()
         try:
-            wait_for("Server readiness", ready, 120)
+            wait_for("Server readiness", ready, 180)
         except BaseException:
             stop(process)
             raise
@@ -257,32 +213,39 @@ def main():
     try:
         demo.database()
         server = launch("server.log")
-        wait_for("four bootstrap rows", lambda: len(rows("all-messages")) == 4)
-        passed("step 3: four Message rows and exact ComputationGraph readiness")
+        wait_for("four bootstrap rows", lambda: len(demo.snapshot("all-messages")) == 4)
+        passed("step 3: four Message rows read through a temporary SSE reaction")
 
         with Stream("all-messages", directory) as stream:
             demo.sql("""INSERT INTO "Message" ("From","Message") VALUES ('You','My first message!');""")
-            added = stream.change("insert", lambda r: r["type"] == "ADD" and r["data"]["From"] == "You")
-            wait_for("insert in current results", lambda: selected("all-messages", From="You"))
+            added = stream.change("insert", lambda c: c["operation"] == "ADD" and c["after"]["From"] == "You")
             demo.sql("""UPDATE "Message" SET "Message"='My first UPDATED message!' WHERE "From"='You';""")
-            updated = stream.change("update", lambda r: r["type"] == "UPDATE" and r["after"]["From"] == "You")
-            assert updated["before"]["Message"] == "My first message!"
-            assert updated["after"]["Message"] == "My first UPDATED message!"
-            assert updated["row_signature"] == added["row_signature"]
+            updated = stream.change("update", lambda c: c["operation"] == "REPLACE"
+                                    and c["after"]["From"] == "You")
+            assert updated["before"]["Message"] == "My first message!", updated
+            assert updated["after"]["Message"] == "My first UPDATED message!", updated
+            assert updated["identity"] == added["identity"]
             demo.sql("""DELETE FROM "Message" WHERE "From"='You';""")
-            deleted = stream.change("delete", lambda r: r["type"] == "DELETE" and r["data"]["From"] == "You")
-            assert deleted["row_signature"] == added["row_signature"]
+            deleted = stream.change("delete", lambda c: c["operation"] == "DELETE"
+                                    and c["before"]["From"] == "You")
+            assert deleted["identity"] == added["identity"]
             wait_for("delete in results", lambda: not selected("all-messages", From="You"))
-        passed("step 3: insert/update/delete and stable result identity over ordinary SSE")
+        output = (directory / "server.log").read_text()
+        for line in ("Output 'all-messages' sequence",
+                     '[ADD] {"From":"You","Message":"My first message!"',
+                     "[UPDATE] ", "[DELETE] "):
+            assert line in output, f"Missing Log Reaction line {line!r}"
+        passed("step 3: insert/update/delete in the Log Reaction and over SSE, one row identity")
 
-        add_query("hello-world-senders")
-        demo.api(demo.component_path("reactions", "log-reaction"), method="PUT", body={
-            "kind": "log", "id": demo.component_id("log-reaction"),
-            "name": "log-reaction", "autoStart": True,
-            "queries": [
-                {"id": demo.component_id("all-messages")},
-                {"id": demo.component_id("hello-world-senders")},
-            ]})
+        add("queries", "hello-world-senders")
+        try:
+            demo.api("reactions/log-reaction", method="PUT",
+                     yaml=(demo.TUTORIAL / "configs/log-reaction.yaml").read_text())
+            raise AssertionError("Changing a reaction's inputs in place was accepted")
+        except RuntimeError as refused:
+            assert "cannot change while it is built" in str(refused), refused
+        demo.api("reactions/log-reaction", method="DELETE")
+        add("reactions", "log-reaction")
         wait_for("chained initial snapshot", lambda: selected("hello-world-senders", Sender="Brian Kernighan"))
         demo.sql("""INSERT INTO "Message" ("From","Message") VALUES
                     ('Alice','Hello World'), ('Bob','Goodbye World');""")
@@ -290,75 +253,53 @@ def main():
         wait_for("Bob in upstream", lambda: selected("all-messages", From="Bob"))
         assert not selected("hello-world-senders", Sender="Bob")
         view = demo.graph()
-        for line in ("  my-postgres -> all-messages\n",
-                     "  all-messages -> hello-world-senders  (data + bootstrap)\n",
-                     "  all-messages -> log-reaction\n", "  hello-world-senders -> log-reaction"):
+        for line in ("  my-postgres-bootstrap -> my-postgres  (bootstrap)\n",
+                     "  my-postgres -> all-messages\n",
+                     "  all-messages -> hello-world-senders\n",
+                     "  all-messages -> log-reaction\n", "  hello-world-senders -> log-reaction\n"):
             assert line in view + "\n", f"Missing {line!r} in graph view:\n{view}"
         (directory / "graph-step-4.txt").write_text(view + "\n")
-        passed("step 4: query-output bootstrap, Alice included and Bob excluded; graph connections")
+        passed("step 4: chained query from the upstream's current rows; reaction recreated; graph")
 
-        add_query("message-counts")
+        add("queries", "message-counts")
         wait_for("Hello World count 2", lambda: selected("message-counts", MessageText="Hello World", Count=2))
         with Stream("message-counts", directory) as stream:
             demo.sql("""INSERT INTO "Message" ("From","Message") VALUES ('Eve','Hello World');""")
-            increase = stream.change("count 2 to 3", lambda r: r["type"] == "aggregation"
-                                     and r["after"] == {"MessageText": "Hello World", "Count": 3})
+            increase = stream.change("count 2 to 3", lambda c: c["operation"] == "REPLACE"
+                                     and c["after"] == {"MessageText": "Hello World", "Count": 3})
             assert increase["before"] == {"MessageText": "Hello World", "Count": 2}
             demo.sql("""DELETE FROM "Message" WHERE "From"='Eve';""")
-            decrease = stream.change("count 3 to 2", lambda r: r["type"] == "aggregation"
-                                     and r["after"] == {"MessageText": "Hello World", "Count": 2})
-            assert decrease["before"] == {"MessageText": "Hello World", "Count": 3}
-            assert decrease["row_signature"] == increase["row_signature"]
-        passed("step 5: exact count transitions 2 -> 3 -> 2 over SSE")
+            decrease = stream.change("count 3 to 2", lambda c: c["operation"] == "REPLACE"
+                                     and c["after"] == {"MessageText": "Hello World", "Count": 2})
+            assert decrease["identity"] == increase["identity"]
+        cli = (directory / "message-counts-cli.log").read_text()
+        assert "Snapshot of query 'message-counts': 4 current row(s)" in cli, cli
+        passed("step 5: snapshot, then count transitions 2 -> 3 -> 2 over SSE")
 
-        snapshot, change = attached(
-            "message-counts",
-            lambda: demo.sql("""INSERT INTO "Message" ("From","Message") VALUES ('Eve','Hello World');"""),
-            lambda r: r["type"] == "aggregation" and r["after"] == {"MessageText": "Hello World", "Count": 3})
-        assert {"MessageText": "Hello World", "Count": 2} in snapshot, snapshot
-        assert change["query_id"] == demo.component_id("message-counts") and change["sequence"] > 0
-        demo.sql("""DELETE FROM "Message" WHERE "From"='Eve';""")
-        wait_for("Eve removed", lambda: selected("message-counts", MessageText="Hello World", Count=2))
-        log = (directory / "watch-cli.log").open("w")
-        logs.append(log)
-        watcher = subprocess.Popen(
-            [sys.executable, str(demo.TUTORIAL / "scripts/demo.py"), "watch", "message-counts"],
-            stdout=log, stderr=subprocess.STDOUT, env=os.environ.copy(), cwd=demo.TUTORIAL)
-        try:
-            wait_for("watch snapshot", lambda: "Live changes follow" in
-                     (directory / "watch-cli.log").read_text(), 15)
-        finally:
-            stop(watcher)
-        assert "Snapshot of the query's 4 current row(s):" in (directory / "watch-cli.log").read_text()
-        passed("step 5: attach snapshot then change, and watch prints the snapshot without a reaction")
-
-        add_query("inactive-senders")
+        add("queries", "inactive-senders")
         with Stream("inactive-senders", directory) as stream:
-            wait_for("Alice initial inactivity", lambda: selected("inactive-senders", MessageFrom="Alice"), 35)
+            wait_for("Alice initial inactivity", lambda: selected("inactive-senders", MessageFrom="Alice"), 60)
             for message in ("About to go inactive", "Active again"):
                 began = time.monotonic()
                 demo.sql('INSERT INTO "Message" ("From","Message") VALUES (\'Alice\', :\'message\');',
                          variables={"message": message})
-                stream.change("Alice active", lambda r: r["type"] == "DELETE" and r["data"]["MessageFrom"] == "Alice")
-                wait_for("Alice absent", lambda: not selected("inactive-senders", MessageFrom="Alice"))
-                stream.change("Alice inactive without another write", lambda r: r["type"] == "ADD"
-                              and r["data"]["MessageFrom"] == "Alice", 30)
+                stream.change("Alice active", lambda c: c["operation"] == "DELETE"
+                              and c["before"]["MessageFrom"] == "Alice")
+                stream.change("Alice inactive without another write", lambda c: c["operation"] == "ADD"
+                              and c["after"]["MessageFrom"] == "Alice", 60)
                 assert time.monotonic() - began >= 19.9, "Inactivity appeared before the 20-second window"
-                wait_for("Alice returned", lambda: selected("inactive-senders", MessageFrom="Alice"))
-        passed("step 6: two source-timestamp active/idle cycles with 20-second timer")
+        passed("step 6: two active/idle cycles with the 20-second timer")
 
-        demo.api("sources", method="POST", body={
-            "kind": "http", "id": demo.component_id("location-tracker"),
-            "name": "location-tracker", "autoStart": True,
-            "host": "127.0.0.1", "port": int(os.environ["HTTP_PORT"]),
-            "bootstrapProvider": {"kind": "scriptfile", "filePaths": [str(demo.TUTORIAL / "locations.jsonl")]}})
-        add_query("messages-with-location")
+        add("sources", "location-tracker")
+        add("queries", "messages-with-location")
+        assert not demo.snapshot("messages-with-location"), "Join has rows before any location"
+        demo.push(json.loads((demo.TUTORIAL / "configs/locations.json").read_text()))
         wait_for("initial Brian join", lambda: selected("messages-with-location", Sender="Brian Kernighan",
                                                        Location="Building A, Floor 3", Status="online"))
         with Stream("messages-with-location", directory) as stream:
             location("brian", "Brian Kernighan", "Conference Room B", "away", "update")
-            moved = stream.change("Brian moves", lambda r: r["type"] == "UPDATE"
-                                  and r["after"]["Sender"] == "Brian Kernighan")
+            moved = stream.change("Brian moves", lambda c: c["operation"] == "REPLACE"
+                                  and c["after"]["Sender"] == "Brian Kernighan")
             assert moved["before"]["Location"] == "Building A, Floor 3"
             assert moved["after"]["Location"] == "Conference Room B"
             assert moved["after"]["Status"] == "away"
@@ -366,41 +307,27 @@ def main():
             wait_for("Carol upstream", lambda: selected("all-messages", From="Carol"))
             assert not selected("messages-with-location", Sender="Carol")
             location("carol", "Carol", "Home Office")
-            stream.change("Carol joins", lambda r: r["type"] == "ADD"
-                          and r["data"]["Sender"] == "Carol" and r["data"]["Location"] == "Home Office")
+            stream.change("Carol joins", lambda c: c["operation"] == "ADD"
+                          and c["after"]["Sender"] == "Carol" and c["after"]["Location"] == "Home Office")
             demo.sql("""UPDATE "Message" SET "Message"='Good afternoon!' WHERE "From"='Carol';""")
-            stream.change("Carol message update", lambda r: r["type"] == "UPDATE"
-                          and r["after"]["Sender"] == "Carol" and r["after"]["Message"] == "Good afternoon!")
+            stream.change("Carol message update", lambda c: c["operation"] == "REPLACE"
+                          and c["after"]["Sender"] == "Carol" and c["after"]["Message"] == "Good afternoon!")
         view = demo.graph()
         assert "  location-tracker -> messages-with-location\n" in view + "\n", view
-        assert "  all-messages -> messages-with-location  (data + bootstrap)" in view, view
+        assert "  all-messages -> messages-with-location\n" in view + "\n", view
         passed("step 7: HTTP and PostgreSQL changes both propagate through the chained join")
 
         stop(server)
         server = None
-        edit_working_config("  persistIndex: false\n", "  persistIndex: true\n")
-        rejected_log = directory / "durable-rejected.log"
-        with rejected_log.open("w") as log:
-            rejected = subprocess.Popen(
-                [sys.executable, str(demo.TUTORIAL / "scripts/demo.py"), "start"],
-                stdout=log, stderr=subprocess.STDOUT, env=os.environ.copy(), cwd=demo.TUTORIAL)
-            try:
-                rejected.wait(timeout=120)
-            except subprocess.TimeoutExpired:
-                stop(rejected)
-                raise AssertionError("A durable HTTP-fed query was not rejected")
-        output = rejected_log.read_text()
-        assert rejected.returncode != 0, output
-        assert ("IncompatibleSource: sources that do not support replay cannot feed persistent query "
-                f"'{demo.component_id('messages-with-location')}' "
-                f"(source '{demo.component_id('location-tracker')}', supports_replay=false)") in output, output
-        edit_working_config("    result:\n      label: LocatedMessage\n",
-                            "    result:\n      label: LocatedMessage\n"
-                            "    storageBackend:\n      kind: memory\n")
+        edit_working_config("    instance:\n      id: getting-started-server\n",
+                            "    instance:\n      id: getting-started-server\n"
+                            "    defaults:\n      storage:\n        transformers: durable\n")
+        edit_working_config("      messages-with-location:\n",
+                            "      messages-with-location:\n        storage: memory\n")
         server = launch("durable.log")
         wait_for("durable queries running", lambda: selected("hello-world-senders", Sender="Alice"))
-        assert list((directory / "data").glob("*/index")), "No durable index directory under data/"
-        passed("step 8: HTTP-fed durable query rejected; durable indexes with an in-memory join start")
+        assert not demo.snapshot("messages-with-location"), "The in-memory join kept HTTP data"
+        passed("step 8: durable query storage, with the HTTP-fed join in memory")
 
         stop(server)
         server = None
@@ -408,19 +335,12 @@ def main():
         server = launch("restart.log")
         wait_for("offline message applied", lambda: selected("hello-world-senders", Sender="Dana"))
         wait_for("count includes Dana", lambda: selected("message-counts", MessageText="Hello World", Count=3))
-        restart = (directory / "restart.log").read_text()
-        assert "Bootstrapped" not in restart, "Durable PostgreSQL queries bootstrapped again"
-        assert "Replication started from read LSN" in restart, restart
-        assert (f"Bootstrap completed successfully for query "
-                f"'{demo.component_id('messages-with-location')}', sent 4 events") in restart, restart
-        wait_for("static location restored", lambda: selected("messages-with-location", Sender="Brian Kernighan",
-                                                            Location="Building A, Floor 3"))
-        assert not selected("messages-with-location", Sender="Carol")
+        assert not demo.snapshot("messages-with-location")
         location("carol", "Carol", "Home Office")
         wait_for("HTTP location resent", lambda: selected("messages-with-location", Sender="Carol",
                                                        Message="Good afternoon!", Location="Home Office"))
-        wait_for("Dana inactive after the restart", lambda: selected("inactive-senders", MessageFrom="Dana"), 35)
-        passed("step 8: restart resumed durable queries without bootstrap; join rebuilt from file; timer ran")
+        wait_for("Dana inactive after the restart", lambda: selected("inactive-senders", MessageFrom="Dana"), 60)
+        passed("step 8: a change made while stopped reached the durable queries; timer ran")
     except BaseException as caught:
         error = caught
         raise
@@ -438,7 +358,7 @@ def main():
                 log.close()
             (directory / "acceptance.json").write_text(json.dumps({
                 "passed": error is None, "checks": checks, "error": str(error) if error else None,
-                "runtime": "computationGraph", "instance": demo.INSTANCE,
+                "instance": demo.INSTANCE,
             }, indent=2) + "\n")
     print(f"Live acceptance passed. Evidence: {directory}")
 

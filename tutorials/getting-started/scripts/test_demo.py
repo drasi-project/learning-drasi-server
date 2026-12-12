@@ -22,7 +22,7 @@ class TutorialTests(unittest.TestCase):
         self.environment = patch.dict(os.environ, {
             "DRASI_RUN_ID": "getting-started-unit",
             "POSTGRES_PORT": "5532", "SERVER_PORT": "8180",
-            "SSE_PORT": "8181", "HTTP_PORT": "8182",
+            "SSE_PORT": "8181", "HTTP_PORT": "8182", "VIEWER_PORT": "5173",
         })
         self.environment.start()
 
@@ -38,58 +38,58 @@ class TutorialTests(unittest.TestCase):
             self.assertFalse(config["autoInstallPlugins"])
             self.assertEqual(config["host"], "127.0.0.1")
             self.assertNotIn("plugins", config)
-            self.assertNotIn("pluginRegistry", config)
-            instance, = config["instances"]
-            self.assertEqual(instance["id"], demo.INSTANCE)
-            self.assertFalse(instance["persistIndex"])
-            self.assertNotIn("allowExternalComponentIds", instance)
-            queries = {item["name"]: item for item in instance["queries"]}
+            entry, = config["instances"]
+            definition = entry["definition"]
+            self.assertEqual(definition["instance"]["id"], demo.INSTANCE)
+            self.assertNotIn("defaults", definition)
+            queries = definition["transformers"]
             self.assertEqual(list(queries), expected[:step - 2])
-            self.assertEqual(
-                {query["id"] for query in queries.values()},
-                {demo.component_id(name) for name in expected[:step - 2]},
-            )
             for name, query in previous.items():
                 self.assertEqual(queries[name], query)
             for name, query in queries.items():
-                self.assertTrue(query["result"]["label"])
+                self.assertEqual(query["kind"], "drasi.query/indexed")
+                self.assertTrue(query["config"]["result"]["label"])
                 if name != "all-messages":
-                    fixture = json.loads((demo.TUTORIAL / f"configs/{name}.json").read_text())
-                    self.assertEqual(query | {"query": " ".join(query["query"].split())},
-                                     fixture | {"query": " ".join(fixture["query"].split())})
+                    body = yaml.safe_load((demo.TUTORIAL / f"configs/{name}.yaml").read_text())
+                    self.assertEqual(body.pop("name"), name)
+                    self.assertEqual(body, query)
             previous = queries
-        complete = yaml.safe_load((demo.TUTORIAL / "server-config.yaml").read_text())["instances"][0]
-        # Step 8: durable indexes, except the join fed by the non-replayable HTTP Source.
-        self.assertTrue(complete["persistIndex"])
-        self.assertEqual(
-            {q["name"]: q.get("storageBackend") for q in complete["queries"]},
-            {name: None for name in expected} | {"messages-with-location": {"kind": "memory"}},
-        )
-        self.assertEqual(
-            [q["name"] for q in complete["queries"]],
-            expected + ["messages-with-location"],
-        )
-        for query in complete["queries"]:
-            if query["name"] in previous:
-                self.assertEqual(query, previous[query["name"]])
-        self.assertEqual(complete["queries"][-1]["inputs"], [
-            {"id": demo.component_id("all-messages")},
-            {"id": demo.component_id("location-tracker")},
-        ])
-        location_source = next(
-            s for s in complete["sources"] if s["name"] == "location-tracker"
-        )
-        self.assertEqual(location_source["id"], demo.component_id("location-tracker"))
-        path = location_source["bootstrapProvider"]["filePaths"][0]
-        self.assertEqual((demo.state() / path).resolve(), demo.TUTORIAL / "locations.jsonl")
-        self.assertEqual(previous["all-messages"]["result"]["label"], "Message")
-        self.assertEqual(previous["inactive-senders"]["inputs"], [
-            {"id": demo.component_id("my-postgres")}
-        ])
+            reaction = definition["reactions"]["log-reaction"]
+            self.assertEqual(reaction["inputs"], ["all-messages"] if step == 3
+                             else ["all-messages", "hello-world-senders"])
+        body = yaml.safe_load((demo.TUTORIAL / "configs/log-reaction.yaml").read_text())
+        self.assertEqual(body.pop("name"), "log-reaction")
+        self.assertEqual(body, reaction)
+        complete = yaml.safe_load((demo.TUTORIAL / "server-config.yaml").read_text())
+        definition = complete["instances"][0]["definition"]
+        # Step 8: durable query storage, except the join fed by the HTTP Source.
+        self.assertEqual(definition["defaults"], {"storage": {"transformers": "durable"}})
+        queries = definition["transformers"]
+        self.assertEqual(list(queries), expected + ["messages-with-location"])
+        self.assertEqual({name: q.get("storage") for name, q in queries.items()},
+                         {name: None for name in expected} | {"messages-with-location": "memory"})
+        for name, query in previous.items():
+            self.assertEqual(queries[name], query)
+        join = dict(queries["messages-with-location"])
+        join.pop("storage")
+        body = yaml.safe_load((demo.TUTORIAL / "configs/messages-with-location.yaml").read_text())
+        self.assertEqual(body.pop("name"), "messages-with-location")
+        self.assertEqual(body, join)
+        self.assertEqual(join["inputs"], ["all-messages", "location-tracker"])
+        source = yaml.safe_load((demo.TUTORIAL / "configs/location-tracker.yaml").read_text())
+        self.assertEqual(source.pop("name"), "location-tracker")
+        self.assertEqual(definition["sources"]["location-tracker"], source)
+        self.assertEqual(previous["inactive-senders"]["inputs"], ["my-postgres"])
         for name in ("message-counts", "hello-world-senders"):
-            self.assertEqual(previous[name]["inputs"], [
-                {"id": demo.component_id("all-messages")}
-            ])
+            self.assertEqual(previous[name]["inputs"], ["all-messages"])
+
+    def test_locations_are_http_source_insert_events(self):
+        events = json.loads((demo.TUTORIAL / "configs/locations.json").read_text())
+        self.assertEqual([event["element"]["id"] for event in events],
+                         ["brian", "buzz", "antoninus", "david"])
+        for event in events:
+            self.assertEqual(event["operation"], "insert")
+            self.assertEqual(event["element"]["labels"], ["UserLocation"])
 
     def test_database_initialization_never_drops_existing_data(self):
         sql = (demo.TUTORIAL / "database/init.sql").read_text().upper()
@@ -97,16 +97,8 @@ class TutorialTests(unittest.TestCase):
         self.assertNotIn("PG_DROP_REPLICATION_SLOT", sql)
         self.assertNotIn("PG_CREATE_LOGICAL_REPLICATION_SLOT", sql)
         self.assertIn('CREATE TABLE "MESSAGE"', sql)
-
-    def test_generated_reference_uses_absolute_scriptfile_path(self):
-        content = (demo.TUTORIAL / "server-config.yaml").read_text()
-        config = yaml.safe_load(demo.working_config(content))
-        source = next(
-            s for s in config["instances"][0]["sources"]
-            if s["name"] == "location-tracker"
-        )
-        self.assertEqual(source["bootstrapProvider"]["filePaths"],
-                         [str(demo.TUTORIAL / "locations.jsonl")])
+        # The PostgreSQL Source refuses a publication that publishes TRUNCATE.
+        self.assertIn("PUBLISH = 'INSERT, UPDATE, DELETE'", sql)
 
     def test_environment_rejects_unsafe_names_and_conflicting_ports(self):
         with patch.dict(os.environ, {"DRASI_RUN_ID": "../someone-else"}):
@@ -209,15 +201,49 @@ class TutorialTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["stdin"], "SELECT :'sender';")
             self.assertIn("ON_ERROR_STOP=1", argv)
 
-    def test_runtime_check_requires_exact_instance_and_running_graph(self):
-        for runtime in (
-            {"instanceId": "other", "runtime": "computationGraph", "running": True},
-            {"instanceId": demo.INSTANCE, "runtime": "computationGraph", "running": False},
-            {"instanceId": demo.INSTANCE, "runtime": "legacy", "running": True},
+    def test_runtime_check_requires_the_instance_and_running_components(self):
+        running = [{"name": name, "status": "Running"} for name in sorted(demo.REQUIRED)]
+        for runtime, message in (
+            ({"instanceId": "other", "running": True, "components": running}, "instance"),
+            ({"instanceId": demo.INSTANCE, "running": False, "components": running}, "instance"),
+            ({"instanceId": demo.INSTANCE, "running": True, "components": running[1:]}, "Missing"),
+            ({"instanceId": demo.INSTANCE, "running": True, "revision": 2, "components": [
+                *running, {"name": "message-counts", "status": "Starting"}]}, "running"),
         ):
             with patch.object(demo, "api", return_value=runtime):
-                with self.assertRaisesRegex(RuntimeError, "runtime"):
+                with self.assertRaisesRegex(RuntimeError, message):
                     demo.check()
+        live_view = {"name": "drasi-server.live-view", "status": "Error", "owner": "drasi-server"}
+        with patch.object(demo, "api", return_value={
+                "instanceId": demo.INSTANCE, "running": True, "revision": 2,
+                "components": [*running, live_view]}):
+            self.assertEqual(set(demo.check()["components"]), demo.REQUIRED)
+
+    def test_results_read_a_temporary_reaction_and_always_remove_it(self):
+        calls = []
+
+        def api(path, *, method="GET", body=None, **_):
+            calls.append((method, path, body))
+            return {}
+        snapshot = io.BytesIO(json.dumps([
+            {"operation": "ADD", "identity": {"id": "1"}, "after": {"MessageId": 1}}]).encode())
+        with patch.object(demo, "api", side_effect=api), patch.object(
+                demo.urllib.request, "urlopen", return_value=snapshot):
+            self.assertEqual(demo.snapshot("all-messages"), [{"MessageId": 1}])
+        (create, path, body), (delete, removed, _) = calls
+        self.assertEqual((create, path, delete), ("POST", "reactions", "DELETE"))
+        self.assertEqual(body["inputs"], ["all-messages"])
+        self.assertEqual(body["kind"], "drasi.network/sse-reaction")
+        self.assertEqual(removed, f"reactions/{body['name']}")
+        calls.clear()
+        with patch.object(demo, "api", side_effect=api), patch.object(
+                demo.urllib.request, "urlopen", side_effect=urllib.error.HTTPError(
+                    "http://127.0.0.1", 500, "boom", {}, io.BytesIO(b""))):
+            with self.assertRaisesRegex(RuntimeError, "Snapshot"):
+                demo.snapshot("all-messages")
+        self.assertEqual([call[0] for call in calls], ["POST", "DELETE"])
+        with self.assertRaisesRegex(ValueError, "query name"):
+            demo.snapshot("../reactions")
 
     def test_api_preserves_applied_but_not_persisted_error_without_retry(self):
         error = urllib.error.HTTPError(

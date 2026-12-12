@@ -21,24 +21,16 @@ import urllib.request
 TUTORIAL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TUTORIAL.parents[1] / "scripts"))
 INSTANCE = "getting-started-server"
-COMPONENT_IDS = {
-    "my-postgres": "7d38f9ea-27f0-4a2d-830c-da910ed68b6b",
-    "location-tracker": "9b42f663-9f3d-4655-9843-47120021c01d",
-    "all-messages": "67ff1d64-e938-4a9b-b80e-074666bdef95",
-    "hello-world-senders": "420bc6f5-d87a-4f99-9c79-7f88a7f0a88e",
-    "message-counts": "ac1a10bb-59c8-4572-9bf7-c610f166c19d",
-    "inactive-senders": "193fae0b-7cc9-4cfc-bc87-1672662fa02c",
-    "messages-with-location": "1261cc70-9cbe-47b9-8ab3-eada717ac2b3",
-    "log-reaction": "92e8fa7a-bd91-46a3-95ff-8c364677f077",
-}
+# The components Step 3 starts with; later steps add more.
+REQUIRED = {"my-postgres", "all-messages", "log-reaction"}
+QUERY_NAME = re.compile(r"[a-z][a-z0-9-]*")
 PLUGINS = (
-    "drasi-computation-transformer-query",
+    "drasi-transformer-query",
     "drasi-source-postgres", "drasi-bootstrap-postgres",
-    "drasi-reaction-log", "drasi-reaction-sse",
-    "drasi-source-http", "drasi-bootstrap-scriptfile",
+    "drasi-reaction-log", "drasi-reaction-sse", "drasi-source-http",
 )
 LABEL = "io.drasi.getting-started.owner"
-IMAGE = "docker.io/library/postgres:14-alpine"
+IMAGE = "docker.io/library/postgres:16-alpine"
 
 
 def environment():
@@ -55,16 +47,18 @@ def environment():
     defaults = {
         "DRASI_RUN_ID": "getting-started-cg", "POSTGRES_PORT": "5532",
         "SERVER_PORT": "8180", "SSE_PORT": "8181", "HTTP_PORT": "8182",
+        "POSTGRES_PASSWORD": "drasi_password", "VIEWER_PORT": "5173",
     }
     for key, value in defaults.items():
         os.environ.setdefault(key, value)
     if not re.fullmatch(r"[a-z][a-z0-9-]{2,50}", os.environ["DRASI_RUN_ID"]):
         raise ValueError("DRASI_RUN_ID must be 3-51 lowercase letters, digits or hyphens")
-    for key in ("POSTGRES_PORT", "SERVER_PORT", "SSE_PORT", "HTTP_PORT"):
+    ports = [key for key in defaults if key.endswith("_PORT")]
+    for key in ports:
         if not 1024 <= int(os.environ[key]) <= 65535:
             raise ValueError(f"{key} must be an unprivileged TCP port")
-    if len({int(os.environ[key]) for key in defaults if key.endswith("_PORT")}) != 4:
-        raise ValueError("Database, API, SSE and HTTP ports must be distinct")
+    if len({int(os.environ[key]) for key in ports}) != len(ports):
+        raise ValueError("Database, API, SSE, HTTP and viewer ports must be distinct")
     os.environ["DRASI_TUTORIAL_DIR"] = str(TUTORIAL)
     os.environ.setdefault("RUSTUP_TOOLCHAIN", "1.95.0")
     os.environ.setdefault("CARGO_BUILD_JOBS", "1")
@@ -88,7 +82,7 @@ def local_build():
 
 def graph():
     import graph_view
-    return graph_view.render(api("computation"), INSTANCE)
+    return graph_view.render(api("definition"), api("runtime"), INSTANCE)
 
 
 def cli_build(verify=False):
@@ -193,9 +187,6 @@ def database():
         raise RuntimeError("Existing data has an unexpected schema; nothing was reset")
     if sql("SELECT count(*) FROM pg_publication WHERE pubname='drasi_pub';") != "1":
         raise RuntimeError("Required drasi_pub publication is missing")
-    # A separate statement/session avoids coupling slot creation to schema DDL.
-    if sql("SELECT count(*) FROM pg_replication_slots WHERE slot_name='drasi_slot';") == "0":
-        print(sql("SELECT pg_create_logical_replication_slot('drasi_slot', 'pgoutput');", admin=True))
     (state() / "database.json").write_text(json.dumps({
         "container": container(), "volume": volume(), "owner": owner(),
         "port": int(os.environ["POSTGRES_PORT"]),
@@ -203,13 +194,16 @@ def database():
     print(sql('SELECT "MessageId", "From", "Message" FROM "Message" ORDER BY "MessageId";'))
 
 
-def api(path, *, method="GET", body=None):
+def api(path, *, method="GET", body=None, yaml=None, timeout=60):
+    """Call the instance's API. `body` is sent as JSON, `yaml` as YAML text."""
     url = f"http://127.0.0.1:{os.environ['SERVER_PORT']}/api/v1/instances/{INSTANCE}/{path}"
-    request = urllib.request.Request(url, method=method,
-                                    data=json.dumps(body).encode() if body is not None else None,
-                                    headers={"Content-Type": "application/json"})
+    if yaml is not None:
+        data, kind = yaml.encode(), "application/yaml"
+    else:
+        data, kind = (json.dumps(body).encode() if body is not None else None), "application/json"
+    request = urllib.request.Request(url, method=method, data=data, headers={"Content-Type": kind})
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             payload = json.load(response)
     except urllib.error.HTTPError as error:
         detail = error.read().decode(errors="replace")
@@ -219,41 +213,89 @@ def api(path, *, method="GET", body=None):
     return payload["data"]
 
 
-def component_id(name):
-    try:
-        return COMPONENT_IDS[name]
-    except KeyError as error:
-        raise ValueError(f"Unknown configured component name: {name}") from error
-
-
-def component_path(kind, name, suffix=""):
-    return f"{kind}/{component_id(name)}{suffix}"
+def statuses():
+    return {item["name"]: item["status"] for item in api("runtime")["components"]
+            if not item.get("owner")}
 
 
 def check():
-    proof = api("runtime")
-    if proof != {"instanceId": INSTANCE, "runtime": "computationGraph", "running": True}:
-        raise RuntimeError(f"Unexpected runtime identity/readiness: {proof}")
-    # Step 3 is the smallest walkthrough configuration; later steps add more.
-    required_names = {
-        "sources": {"my-postgres"}, "queries": {"all-messages"}, "reactions": {"log-reaction"},
-    }
-    for kind in ("sources", "queries", "reactions"):
-        components = api(kind)
-        actual = {(component["id"], component["name"]) for component in components}
-        required = {(component_id(name), name) for name in required_names[kind]}
-        if not required <= actual:
-            raise RuntimeError(f"Missing or mismatched {kind}: {components}")
-        mismatched = [(i, n) for i, n in actual if n in COMPONENT_IDS and COMPONENT_IDS[n] != i]
-        if mismatched:
-            raise RuntimeError(f"Unexpected {kind} identities: {mismatched}")
-        if any(component["status"].lower() != "running" for component in components):
-            raise RuntimeError(f"Not all {kind} are running: {components}")
-    return proof
+    runtime = api("runtime")
+    if runtime.get("instanceId") != INSTANCE or runtime.get("running") is not True:
+        raise RuntimeError(f"Unexpected instance or not running: {runtime}")
+    current = statuses()
+    missing = REQUIRED - set(current)
+    if missing:
+        raise RuntimeError(f"Missing components: {sorted(missing)}")
+    waiting = {name: status for name, status in current.items() if status != "Running"}
+    if waiting:
+        raise RuntimeError(f"Not every component is running: {waiting}")
+    return {"instanceId": INSTANCE, "revision": runtime["revision"], "components": current}
 
 
-def working_config(content):
-    return content.replace('"../../locations.jsonl"', json.dumps(str(TUTORIAL / "locations.jsonl")))
+def ephemeral_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def snapshot(query, timeout=60):
+    """The query's current rows, read through a temporary SSE reaction.
+
+    Results leave the graph only through reactions: this adds an SSE reaction
+    that reads `query`, reads its snapshot route and removes the reaction.
+    """
+    if not QUERY_NAME.fullmatch(query):
+        raise ValueError("Invalid query name")
+    port = ephemeral_port()
+    name = f"results-{os.urandom(4).hex()}"
+    api("reactions", method="POST", body={
+        "name": name, "kind": "drasi.network/sse-reaction",
+        "description": "Temporary reaction of demo.py results",
+        "inputs": [query], "config": {"host": "127.0.0.1", "port": port},
+    })
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/snapshot/{query}", timeout=timeout) as response:
+                    return [change["after"] for change in json.load(response)]
+            except (urllib.error.URLError, ConnectionError) as error:
+                status = getattr(error, "code", None)
+                if status not in (None, 404, 429, 503) or time.monotonic() >= deadline:
+                    raise RuntimeError(f"Snapshot of {query} failed: {error}") from error
+                time.sleep(0.25)
+    finally:
+        api(f"reactions/{name}", method="DELETE")
+
+
+def viewer():
+    """Serve the live results page for every query, through a temporary SSE reaction."""
+    import live_viewer
+    queries = sorted(name for name, entry in (api("definition").get("transformers") or {}).items()
+                     if entry["kind"] == "drasi.query/indexed")
+    page = int(os.environ["VIEWER_PORT"])
+    free_port(page)
+    port = ephemeral_port()
+    name = f"viewer-{os.urandom(4).hex()}"
+    api("reactions", method="POST", body={
+        "name": name, "kind": "drasi.network/sse-reaction",
+        "description": "Temporary reaction of demo.py viewer",
+        "inputs": queries,
+        "config": {"host": "127.0.0.1", "port": port,
+                   "corsAllowedOrigins": [live_viewer.origin(page)]},
+    })
+    print(f"Added SSE reaction '{name}' for: {', '.join(queries)}", flush=True)
+    try:
+        live_viewer.serve(page, f"http://127.0.0.1:{port}", queries, "Getting Started")
+    finally:
+        api(f"reactions/{name}", method="DELETE")
+        print(f"Removed SSE reaction '{name}'.")
+
+
+def push(events):
+    """Send events to the HTTP Source through the Server's push route."""
+    return api("sources/location-tracker/push", method="POST", body=events)
 
 
 def start(config=None):
@@ -263,9 +305,9 @@ def start(config=None):
     if config is not None:
         if config_path.exists():
             raise RuntimeError(f"{config_path} exists; do not overwrite API changes. Use start without --config")
-        config_path.write_text(working_config(Path(config).read_text()))
+        config_path.write_text(Path(config).read_text())
     elif not config_path.exists():
-        config_path.write_text(working_config((TUTORIAL / "configs/getting-started-step-3.yaml").read_text()))
+        config_path.write_text((TUTORIAL / "configs/getting-started-step-3.yaml").read_text())
     lock = state() / "server.lock"
     process = None
     old_term = signal.getsignal(signal.SIGTERM)
@@ -291,7 +333,7 @@ def start(config=None):
                     raise RuntimeError(f"Server readiness timed out: {error}") from error
                 time.sleep(0.5)
         (state() / "runtime.json").write_text(json.dumps(proof, indent=2) + "\n")
-        print(f"READY: {INSTANCE}, computationGraph. API port {os.environ['SERVER_PORT']}.", flush=True)
+        print(f"READY: {INSTANCE}. API port {os.environ['SERVER_PORT']}.", flush=True)
         print(f"Working configuration: {config_path}\nCtrl+C stops Server, not PostgreSQL.", flush=True)
         code = process.wait()
         if code:
@@ -349,8 +391,8 @@ def main():
     results.add_argument("query", nargs="?", default="all-messages")
     stream = commands.add_parser("stream")
     stream.add_argument("query")
-    watch = commands.add_parser("watch")
-    watch.add_argument("query")
+    commands.add_parser("locations")
+    commands.add_parser("viewer")
     args = parser.parse_args()
     try:
         environment()
@@ -385,11 +427,11 @@ def main():
                 raise RuntimeError(f"Expected one deleted message, got {result!r}")
             print(result)
         elif args.action == "results":
-            if not re.fullmatch(r"[a-z][a-z0-9-]*", args.query):
-                raise ValueError("Invalid query name")
-            print(json.dumps(api(component_path("queries", args.query, "/results")), indent=2))
+            for row in snapshot(args.query):
+                print(json.dumps(row, sort_keys=True))
         elif args.action == "stream":
-            component_id(args.query)
+            if not QUERY_NAME.fullmatch(args.query):
+                raise ValueError("Invalid query name")
             binary = cli_build(verify=True)
             free_port(os.environ["SSE_PORT"])
             os.execv(str(binary), [
@@ -397,13 +439,10 @@ def main():
                 "--instance", INSTANCE, "--query", args.query,
                 "--sse-port", os.environ["SSE_PORT"], "--sse-host", "127.0.0.1",
             ])
-        elif args.action == "watch":
-            component_id(args.query)
-            binary = cli_build(verify=True)
-            os.execv(str(binary), [
-                str(binary), "--server", f"http://127.0.0.1:{os.environ['SERVER_PORT']}",
-                "--instance", INSTANCE, "--query", args.query, "--attach",
-            ])
+        elif args.action == "viewer":
+            viewer()
+        elif args.action == "locations":
+            print(json.dumps(push(json.loads((TUTORIAL / "configs/locations.json").read_text()))))
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, RuntimeError, KeyError, ImportError,

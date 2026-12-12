@@ -18,11 +18,10 @@
 # Use with the VSCode REST Client extension (humao.rest-client) or similar.
 # API documentation is served at http://localhost:8380/api/v1/docs/
 
-@baseUrl = http://localhost:8380
-@instanceId = otel-observability-server
-@instanceUrl = {{baseUrl}}/api/v1/instances/{{instanceId}}
-@dashboardUrl = http://localhost:3000
-@checkoutUrl = http://localhost:18080
+@baseUrl = http://127.0.0.1:8380
+@sseUrl = http://127.0.0.1:8381
+@checkoutUrl = http://127.0.0.1:18080
+@instance = {{baseUrl}}/api/v1/instances/otel-observability-server
 
 ### ==========================================================================
 ### Health & Info
@@ -31,14 +30,15 @@
 ### Health check
 GET {{baseUrl}}/health
 
-### Exact instance runtime identity
-GET {{instanceUrl}}/runtime
-
 ### List API versions
 GET {{baseUrl}}/api/versions
 
-### Components, connections and lifecycle (python3 scripts/demo.py graph)
-GET {{instanceUrl}}/computation
+### Confirm the instance is running, with each component's status
+GET {{instance}}/runtime
+
+### The instance's graph definition (python3 scripts/demo.py graph)
+GET {{instance}}/definition
+Accept: application/yaml
 
 ### Server's own metrics, Prometheus text (python3 scripts/demo.py metrics)
 GET {{baseUrl}}/metrics
@@ -47,61 +47,52 @@ GET {{baseUrl}}/metrics
 GET {{baseUrl}}/api/v1/telemetry
 
 ### ==========================================================================
-### Sources
+### Components
 ### ==========================================================================
 
-### List all sources
-GET {{instanceUrl}}/sources
+### List the sources
+GET {{instance}}/sources
 
-### Get the PostgreSQL SLO source status
-GET {{instanceUrl}}/sources/d0b24e57-1f5e-4855-98e8-fcf797dc34e5
+### The PostgreSQL SLO source's status
+GET {{instance}}/sources/slo/status
 
-### Get the Kubernetes source status
-GET {{instanceUrl}}/sources/36a47b94-1435-4e1c-87cd-2a1270883f52
+### The HTTP source that receives the Deployments from the relay
+GET {{instance}}/sources/k8s/status
 
-### Get the OTel source status
-GET {{instanceUrl}}/sources/7de527cf-aed8-478b-93a3-c4008991ade1
+### The OTel source's status
+GET {{instance}}/sources/otel/status
+
+### List the queries
+GET {{instance}}/queries
+
+### List the reactions
+GET {{instance}}/reactions
+
+### The optional webhook reaction's status (after enabling it)
+GET {{instance}}/reactions/discord-alerts/status
 
 ### ==========================================================================
-### Continuous Queries
+### Results, through the dashboard SSE reaction
 ### ==========================================================================
-
-### List all queries
-GET {{instanceUrl}}/queries
 
 ### Current health (always-on deployment/metric view)
-GET {{instanceUrl}}/queries/97471d43-3175-45e4-a663-0cbf726b2739/results
+GET {{sseUrl}}/snapshot/current-health
 
 ### Active SLO alerts
-GET {{instanceUrl}}/queries/7b55919e-aefa-4510-8f9e-4fe4b05fbf33/results
+GET {{sseUrl}}/snapshot/slo-alert
 
 ### SLO alert notices (stable fields only; used by the optional webhook reaction)
-GET {{instanceUrl}}/queries/3f0c1a52-7d0e-4c55-9a51-2b8f1f3e6a10/results
+GET {{sseUrl}}/snapshot/slo-alert-notices
 
 ### Service dependency edges
-GET {{instanceUrl}}/queries/d37d4c90-e044-4e98-a66b-6b7a6c2b7f21/results
+GET {{sseUrl}}/snapshot/service-dependencies
 
 ### Missing heartbeats
-GET {{instanceUrl}}/queries/fd251a01-8e67-453b-ac4a-50d6ffb1b6b3/results
+GET {{sseUrl}}/snapshot/missing-heartbeat
 
-### ==========================================================================
-### Reactions
-### ==========================================================================
-
-### List all reactions
-GET {{instanceUrl}}/reactions
-
-### Get the dashboard reaction status
-GET {{instanceUrl}}/reactions/94ac6021-1d21-4211-ae7a-bbac3158a8b7
-
-### Optional webhook reaction status (after enabling discord-alerts)
-GET {{instanceUrl}}/reactions/discord-alerts
-
-### Start the webhook reaction again after a failed delivery
-POST {{instanceUrl}}/reactions/discord-alerts/start
-
-### Seeded dashboards
-GET {{dashboardUrl}}/api/dashboards
+### Every change (SSE; stop the request to disconnect)
+GET {{sseUrl}}/events
+Accept: text/event-stream
 
 ### ==========================================================================
 ### Checkout control API (mock service)

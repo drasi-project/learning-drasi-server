@@ -83,11 +83,13 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO drasi_user;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO drasi_user;
 GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO drasi_user;
 
--- Create the publication for logical replication.
+-- Create the publication for logical replication. The PostgreSQL Source
+-- refuses a publication that publishes TRUNCATE.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'drasi_building_comfort_pub') THEN
-        CREATE PUBLICATION drasi_building_comfort_pub FOR TABLE "Building", "Floor", "Room";
+        CREATE PUBLICATION drasi_building_comfort_pub FOR TABLE "Building", "Floor", "Room"
+            WITH (publish = 'insert, update, delete');
     END IF;
 END
 $$;
@@ -95,8 +97,8 @@ $$;
 -- Seed the building hierarchy: 1 building, 3 floors, 9 rooms.
 -- Every room starts comfortable (temperature=70, humidity=40, co2=10),
 -- which yields a comfort level of floor(50 + (70-72) + (40-42) + 0) = 46.
--- Seeding happens BEFORE the replication slot is created so the existing rows
--- are loaded via bootstrap and not replayed as change events.
+-- The PostgreSQL Source reads these rows through its bootstrap provider and
+-- then follows later changes.
 INSERT INTO "Building" (id, name)
 SELECT * FROM (VALUES ('building_01', 'Building 01')) AS d(id, name)
 WHERE NOT EXISTS (SELECT 1 FROM "Building");
@@ -123,16 +125,7 @@ SELECT * FROM (VALUES
 ) AS d(id, name, temperature, humidity, co2, floor_id)
 WHERE NOT EXISTS (SELECT 1 FROM "Room");
 
--- Create the replication slot AFTER seeding. The slot captures only changes
--- made after this point; existing rows are retrieved via bootstrap when the
--- queries start, so the seed data is not double-counted.
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = 'drasi_building_comfort_slot') THEN
-        PERFORM pg_create_logical_replication_slot('drasi_building_comfort_slot', 'pgoutput');
-    END IF;
-END
-$$;
+-- The PostgreSQL Source creates and owns its replication slot.
 
 -- Summary.
 SET client_min_messages = NOTICE;
@@ -141,6 +134,5 @@ BEGIN
     RAISE NOTICE 'Building Comfort database initialized successfully!';
     RAISE NOTICE 'Tables: Building, Floor, Room';
     RAISE NOTICE 'Publication: drasi_building_comfort_pub';
-    RAISE NOTICE 'Replication slot: drasi_building_comfort_slot';
 END
 $$;

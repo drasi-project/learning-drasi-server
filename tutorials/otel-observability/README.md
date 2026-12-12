@@ -6,38 +6,61 @@ a latency spike, and a downstream dependency describe the same incident.
 This tutorial builds that correlation layer on **Drasi Server**. Three mock store
 services (`frontend`, `checkout`, `payments`) run in Kubernetes and export real
 request timings and CLIENT spans through an in-cluster OTel Collector. Drasi
-watches their Deployments, live p99 gauges, and a PostgreSQL SLO policy. The
-dashboard shows an alert **Added** when a regression persists and **Removed**
-when it recovers. You change the originating systems, not Drasi's result data.
+watches their Deployments, live p99 gauges, and a PostgreSQL SLO policy. Query
+results leave Drasi only through **reactions**: an **SSE reaction** serves them
+to a small generic dashboard page in this repository, where an alert row
+appears when a regression persists and disappears when it recovers. You change
+the originating systems, not Drasi's result data.
 
 **Sources → shared health queries → alert queries → dashboard and log reactions**
 
 The Server and every plugin are built from the sibling `drasi-server/` and
-`drasi-core/` checkouts. Server runs the sources, queries and reactions as
-connected components of one computation graph, which you can list with
-`python3 scripts/demo.py graph`. Server also reports its own metrics, so you
-can watch Drasi do the work as well as the services it observes.
+`drasi-core/` checkouts. `server-config.yaml` holds one graph definition, the
+`otel-observability-server` instance: its sources, queries and reactions and
+how they connect, which you can list with `python3 scripts/demo.py graph`.
+Server also reports its own metrics, so you can watch Drasi do the work as well
+as the services it observes.
+
+> **How the Deployments reach Drasi**
+>
+> Drasi does not have a Kubernetes source plugin yet. A small relay in this
+> repository (`scripts/k8s_relay.py`) watches the namespace's Deployments with
+> `kubectl get deployments --watch` and sends each change to an ordinary **HTTP
+> source** through Drasi Server's push route. Each Deployment arrives as a
+> `Deployment` node with `name`, `namespace`, `labels` and `replicas`.
+
+> **Known issue**
+>
+> With the current Drasi Server build, the OTel source fails to start. Server
+> reports `durable OTLP admission requires the component state service, and
+> state requires durable admission`, the instance does not become ready, and
+> `start` stops after its three-minute readiness wait. The fix belongs in Drasi
+> itself; this tutorial needs no change once it lands. Until then, Steps 1 and 2
+> up to Server's start (build, cluster, Collector, store services and PostgreSQL)
+> work as described.
 
 | Step | What you do |
 | --- | --- |
 | [Set up](#step-1-of-4-set-up-your-environment) | Build matching local Server and plugins |
 | [Run](#step-2-of-4-run-the-demo) | Start an owned cluster, Collector, store services, and PostgreSQL |
-| [Observe](#step-3-of-4-open-the-dashboard) | Open the built-in dashboard and inspect the live graph |
+| [Observe](#step-3-of-4-open-the-dashboard) | Open the dashboard page and inspect the graph |
 | [Drive change](#step-4-of-4-drive-change) | Roll checkout, edit its SLO policy, and interrupt its heartbeat |
 | [How it works](#how-it-works) | Follow shared health and heartbeat results through the query graph, and read Drasi's own metrics |
 | [Optional webhook alerts](#optional-webhook-alerts) | Send alert starts and ends to Discord or a local receiver |
 
 > **Before you begin**
 >
-> Use two terminals in `tutorials/otel-observability/`: Terminal 1 runs Server in the
-> foreground; Terminal 2 changes the store. Python **3.11+** is required. Commands
-> below use `python3`; in PowerShell use `python` if that is your interpreter name.
-> The existing `.sh` and `.ps1` entry points call the same Python helper.
+> Use three terminals in `tutorials/otel-observability/`: Terminal 1 runs Server in
+> the foreground; Terminal 2 changes the store; Terminal 3 serves the dashboard
+> page. Python **3.11+** is required. Commands below use `python3`; in PowerShell
+> use `python` if that is your interpreter name. The existing `.sh` and `.ps1`
+> entry points call the same Python helper.
 >
-> Default ports are API `8380`, dashboard `3000`, PostgreSQL `5732`, Drasi OTLP/gRPC
-> `14317`, Drasi OTLP/HTTP `14318`, checkout control `18080`, and Kubernetes API
-> `6551`. Copy `.env.example` to `.env` before starting if any are already occupied.
-> Each run owns its generated resource names and checks ports before creation.
+> Default ports are API `8380`, dashboard SSE reaction `8381`, the Deployments'
+> HTTP source `8382`, dashboard page `3000`, PostgreSQL `5732`, Drasi OTLP/gRPC
+> `14317`, checkout control `18080`, and Kubernetes API `6551`. Copy
+> `.env.example` to `.env` before starting if any are already occupied. Each run
+> owns its generated resource names and checks ports before creation.
 
 ## Step 1 of 4: Set Up Your Environment
 ### Local checkouts
@@ -53,10 +76,10 @@ workspace/
 
 Server's `drasi-lib` dependency must point at the sibling `drasi-core/lib`.
 The helper never clones a repository, changes branches, downloads a released
-Server, or installs registry plugins. It builds Server and the PostgreSQL,
-Kubernetes, OTel, dashboard, log, HTTP and query plugins together. The query
-plugin, `drasi-computation-transformer-query`, runs every continuous query and
-provides the `promote` middleware used below.
+Server, or installs registry plugins. It builds Server and the PostgreSQL, HTTP
+source, OTel, SSE, log, HTTP reaction and query plugins together. The query
+plugin, `drasi-transformer-query`, runs every continuous query and provides the
+`promote` middleware used below.
 
 Install the Server/Core build prerequisites documented in those repositories
 (Rust **1.95**, C/C++ tools, CMake, Clang/libclang, libjq, OpenSSL, pkg-config,
@@ -119,29 +142,38 @@ The helper:
    updating the user's kubeconfig or changing its current context.
 2. Builds checkout **v41** and **v42**, frontend, and payments from `services/`,
    imports those images, and deploys them with the actual in-cluster Collector.
+   It generates this run's OTLP token in `.runtime/otlp-token` (readable only
+   by you) and stores it in the `drasi-otlp-token` Secret, from which the
+   Collector sends it with every export.
 3. Starts a uniquely named, ownership-labeled PostgreSQL container and volume.
    It seeds the checkout / `latency_p99_ms` / **750 ms** policy only in a new
    database. Existing policy values and replication state are not reset.
-4. Starts the local Server with `server-config.yaml`, checks that the
-   `otel-observability-server` instance is running and that every source, query
-   and reaction reports `Running`, then checks that the dashboard is served.
+4. Starts the local Server with `server-config.yaml` and the token in
+   `OTEL_AUTH_TOKEN`, then checks that the `otel-observability-server` instance
+   is running, that every source, query and reaction reports `Running`, and
+   that the dashboard reaction serves each query's snapshot.
+5. Starts the Deployment relay against the private kubeconfig. It prints one
+   line per Deployment it sends
+   (`relay: ADDED deployments otel-observability/checkout`) and one for each
+   later change.
 
-The Kubernetes source does not expand `${...}` variables in `kubeconfigPath`
-and `namespaces`, so the helper writes this run's private kubeconfig path and
-namespace into `.runtime/server-config.generated.yaml`, which Server loads.
-Server expands the other `${...}` references itself.
+Server expands the `${...}` references in `server-config.yaml` itself. The OTel
+source listens on every address because the Collector reaches it from inside
+the cluster through the host gateway, so it accepts only exports that carry the
+run's token (`authToken: ${env:OTEL_AUTH_TOKEN}`).
 
 Wait for:
 
 ```text
-OTel READY. Dashboard: http://localhost:3000
+OTel READY: every source, query and reaction is running; the relay is sending the namespace's Deployments.
+Dashboard: python3 scripts/demo.py dashboard (in another terminal)
 Wait for the next Collector export; readiness is not scenario verification.
+Ctrl+C stops Server and the relay; PostgreSQL and Kubernetes are preserved.
 ```
 
-The message confirms that Server and the dashboard are running, not that
-telemetry has arrived. The OTel source has no initial snapshot to load; the
-health and dependency views fill in from the next Collector exports, a few
-seconds later.
+The message confirms that Server and the relay are running, not that telemetry
+has arrived. The OTel source has no initial snapshot to load; the health and
+dependency views fill in from the next Collector exports, a few seconds later.
 
 The Collector receives app OTLP/HTTP at `otel-collector:4318` and forwards
 OTLP/gRPC to Drasi. Its generated endpoint is printed during setup. If data
@@ -156,34 +188,48 @@ The `kubectl` helper supplies the owned cluster's private kubeconfig and namespa
 on every call. It prints the underlying command, so you can also run equivalent
 `kubectl --kubeconfig ... --namespace ...` commands directly.
 
-Press **Ctrl+C** to stop Server. Infrastructure and PostgreSQL data remain.
+Press **Ctrl+C** to stop Server and the relay. Infrastructure and PostgreSQL data remain.
 Restart only Server with `python3 scripts/demo.py start`. No process-name killing
 or database reset is performed.
 
 ## Step 3 of 4: Open the Dashboard
-Open **http://localhost:3000** (or your configured dashboard port), then choose
-**Open** on the **OTel Observability** dashboard card. The dashboard
-reaction serves the UI directly; there is no separate frontend application.
+The `dashboard` reaction in `server-config.yaml` is an SSE reaction that reads
+seven queries. It serves each query's current rows at
+`GET http://127.0.0.1:8381/snapshot/<query>` and streams every later change at
+`GET http://127.0.0.1:8381/events`.
+
+In **Terminal 3**, serve the dashboard page:
+
+```bash
+python3 scripts/demo.py dashboard
+```
+
+Open the address it prints (`http://127.0.0.1:3000/?sse=...`). The reaction
+allows the page's origin through its `corsAllowedOrigins` setting. In the dev
+container, VS Code forwards ports `3000` and `8381`. The page shows one table
+per query, headed with its row count, and **Changes** lists the latest changes.
 
 After telemetry arrives, expect:
 
-- **Active SLO Alerts:** zero at healthy checkout v41.
-- **Checkout p99:** below the 750 ms policy. v41 sleeps 400 ms locally and calls
-  payments (80 ms), so real end-to-end samples are normally roughly **480 ms plus
-  overhead**, not an exact 400 ms.
-- **Current Health:** frontend, checkout v41, and payments.
-- **Service Dependencies:** `frontend → checkout` and `checkout → payments`,
+- **slo-alert** and **slo-alert-notices:** empty at healthy checkout v41.
+- **checkout-health:** one row, below the 750 ms policy. v41 sleeps 400 ms
+  locally and calls payments (80 ms), so real end-to-end samples are normally
+  roughly **480 ms plus overhead**, not an exact 400 ms.
+- **current-health:** frontend, checkout v41, and payments, each with the
+  version it reports and the version of its Deployment.
+- **service-dependencies:** `frontend → checkout` and `checkout → payments`,
   derived from actual CLIENT spans.
-- **Checkout heartbeat:** a live receive timestamp. An empty view means no
-  heartbeat has been observed yet, not that a service is proven healthy.
+- **checkout-heartbeat:** a positive pulse and a live receive timestamp. An
+  empty table means no heartbeat has been observed yet, not that a service is
+  proven healthy.
+- **missing-heartbeat:** empty.
 
-Updates arrive automatically. `requests.http` contains instance-scoped source,
-query, reaction, and runtime requests, plus the checkout control calls.
-For example:
+Updates arrive without refresh. `requests.http` contains the instance API
+requests, each query's snapshot and the checkout control calls. For example:
 
 ```bash
-curl -fsS http://localhost:8380/api/v1/instances/otel-observability-server/runtime
-curl -fsS http://localhost:8380/api/v1/instances/otel-observability-server/queries/97471d43-3175-45e4-a663-0cbf726b2739/results
+curl -fsS http://127.0.0.1:8380/api/v1/instances/otel-observability-server/runtime
+curl -fsS http://127.0.0.1:8381/snapshot/current-health
 ```
 
 To see how the sources, queries and reactions are connected, run in
@@ -194,49 +240,53 @@ python3 scripts/demo.py graph
 ```
 
 ```text
-Graph otel-observability-server (Running)
+Graph otel-observability-server (revision 1)
 
 Components:
-  k8s                           Source     Running
-  otel                          Source     Running
-  slo                           Source     Running
-  checkout-heartbeat            Query      Running
-  current-health                Query      Running
-  service-dependencies          Query      Running
-  checkout-health               Query      Running
-  missing-heartbeat             Query      Running
-  slo-alert                     Query      Running
-  slo-alert-notices             Query      Running
-  console-log                   Reaction   Running
-  otel-observability-dashboard  Reaction   Running
-  (19 internal helper components hidden)
+  slo-bootstrap         bootstrap provider  -
+  k8s                   source              Running
+  otel                  source              Running
+  slo                   source              Running
+  checkout-heartbeat    query               Running
+  current-health        query               Running
+  service-dependencies  query               Running
+  checkout-health       query               Running
+  missing-heartbeat     query               Running
+  slo-alert             query               Running
+  slo-alert-notices     query               Running
+  console-log           reaction            Running
+  dashboard             reaction            Running
 
 Connections:
+  slo-bootstrap -> slo  (bootstrap)
   k8s -> current-health
   otel -> checkout-heartbeat
   otel -> current-health
   otel -> service-dependencies
   slo -> slo-alert
-  checkout-heartbeat -> missing-heartbeat  (data + bootstrap)
-  checkout-heartbeat -> otel-observability-dashboard
-  current-health -> checkout-health  (data + bootstrap)
-  current-health -> slo-alert  (data + bootstrap)
-  current-health -> otel-observability-dashboard
+  checkout-heartbeat -> missing-heartbeat
+  checkout-heartbeat -> dashboard
+  current-health -> checkout-health
+  current-health -> slo-alert
+  current-health -> dashboard
   service-dependencies -> console-log
-  service-dependencies -> otel-observability-dashboard
-  checkout-health -> otel-observability-dashboard
+  service-dependencies -> dashboard
+  checkout-health -> dashboard
   missing-heartbeat -> console-log
-  missing-heartbeat -> otel-observability-dashboard
-  slo-alert -> slo-alert-notices  (data + bootstrap)
+  missing-heartbeat -> dashboard
+  slo-alert -> slo-alert-notices
   slo-alert -> console-log
-  slo-alert -> otel-observability-dashboard
+  slo-alert -> dashboard
+  slo-alert-notices -> dashboard
 ```
 
-Queries that read another query's results, such as `slo-alert` reading
-`current-health`, get both live changes (`data`) and, when they start, a
-snapshot of the current results (`bootstrap`). [How it works](#how-it-works) explains
-each query. Server also creates helper components inside each query; the
-command hides them.
+A query that reads another query's results, such as `slo-alert` reading
+`current-health`, receives that query's current results when it starts and
+every later change. [How it works](#how-it-works) explains each query. The helper reads
+the instance's definition (`GET .../definition`) for the connections and its
+runtime (`GET .../runtime`) for each component's status.
+`python3 scripts/demo.py check` repeats the readiness checks and prints what
+they read.
 
 ## Step 4 of 4: Drive Change
 Use **Terminal 2**. The following commands act on Kubernetes, PostgreSQL, and the
@@ -249,13 +299,14 @@ python3 scripts/demo.py roll v42
 ```
 
 This prints and runs `kubectl set image`, waits for `rollout status`, then sets
-the Deployment's `version=v42` label. It uses this run's locally built image.
+the Deployment's `version=v42` label; the relay in Terminal 1 prints
+`relay: MODIFIED deployments otel-observability/checkout` for each change. It uses this run's locally built image.
 The helper verifies and reimports that image first, since Kubernetes can
 garbage-collect an inactive image during a long session; no registry pull is used.
 The v42 process really sleeps **920 ms**, then calls payments, so its p99 exceeds
-750 ms. **Current Health** changes to v42. Once that version matches Kubernetes
-and remains over the policy for five seconds, **slo-alert** emits **Added**.
-The alert row and active count update on the dashboard.
+750 ms. **current-health** changes to v42. Once that version matches Kubernetes
+and remains over the policy for five seconds, **slo-alert** emits **Added**:
+the alert row appears in the dashboard's **slo-alert** table.
 
 Recover:
 
@@ -306,7 +357,7 @@ python3 scripts/demo.py heartbeat off
 ```
 
 Checkout continues exporting `health.heartbeat`, now with value **0**.
-**Checkout heartbeat** shows disabled and **missing-heartbeat** emits **Added**
+The **checkout-heartbeat** row shows pulse `0` and **missing-heartbeat** emits **Added**
 on the next export; it does not need to wait ten seconds for this explicit signal.
 
 ```bash
@@ -366,19 +417,32 @@ lock without first verifying that its recorded process has stopped.
 With Server still running, `python3 scripts/verify_demo.py` repeats the rollout
 (including the `slo-alert-notices` start and end), two policy-change cycles,
 explicit/absent heartbeat recovery, and dependency expiry against this owned
-run. It also checks the dashboard's live WebSocket Added/Removed messages and
-stable alert identities. This optional verifier needs **Node 22+** (built-in
-WebSocket, no npm packages), changes the store, and writes evidence under
-`.runtime/verification/`. It does not exercise the optional webhook reaction.
+run. It reads every query through the dashboard reaction's snapshots, and its
+event stream to check that `slo-alert` and `missing-heartbeat` each streamed an
+`ADD` and a `DELETE` with a stable identity. It needs no extra packages,
+changes the store, and writes evidence under `.runtime/verification/`. It does not exercise the optional webhook reaction.
 For fast helper checks without infrastructure, run
 `python3 -m unittest discover -s scripts -p test_demo.py`.
 
 ## How It Works
-### Three sources, one computation graph
+### Three sources, one graph definition
 
-**Kubernetes** watches Deployments in the owned namespace. A `promote` middleware
-copies `labels.version` into a top-level `version` property. **PostgreSQL** streams
-the composite-key `service_slo_policy` table via logical replication. **OTel**
+**Kubernetes** Deployments of the owned namespace reach the `k8s` HTTP source
+through the relay: `insert` when a Deployment appears, `update` when it
+changes (a new image or label) and `delete` when it goes. A `promote`
+middleware on `current-health`'s `k8s` input copies `labels.version` into a
+top-level `version` property:
+
+```yaml
+inputs:
+  - from: k8s
+    config:
+      pipeline: [promote-version]
+  - otel
+```
+
+ **PostgreSQL** streams the composite-key `service_slo_policy` table via logical
+replication; its paired bootstrap provider loads the existing rows at start. **OTel**
 projects only the allowlisted gauges and CLIENT-span relationships into a bounded
 live graph:
 
@@ -410,10 +474,7 @@ result:
 `slo-alert` consumes the same producer plus the PostgreSQL policy:
 
 ```yaml
-inputs:
-  - current-health
-  - component: slo
-    nodes: [service_slo_policy]
+inputs: [current-health, slo]
 ```
 
 Its `GOVERNED_BY` synthetic join matches `ServiceHealth.service` to
@@ -443,10 +504,12 @@ seconds after the last receive time. The same live heartbeat result drives the
 dashboard and the timer.
 
 A downstream query matches another query's published nodes directly; no extra
-reaction or conversion step sits between them. The dashboard, log and HTTP
+reaction or conversion step sits between them. The SSE, log and HTTP
 reactions subscribe to queries and receive each result change as added,
-updated or deleted. The dashboard shows these as rows that appear, change or
-disappear, and the log reaction prints one line for each:
+updated or deleted. The dashboard page shows these as rows that appear, change
+or disappear, and the `console-log` reaction prints one line for each in
+Terminal 1, using the template of its `routes` entry for that query (each line
+also starts with the ID Server assigned to the reaction, left out here):
 
 ```text
 DEPENDENCY checkout -> payments
@@ -492,8 +555,8 @@ telemetry:
 ```
 
 Any Prometheus-compatible scraper can read that endpoint. The series are
-labeled with component IDs, and `drasi_component_info` maps each ID to its
-name. `python3 scripts/demo.py metrics` does that mapping and totals two
+labeled with the IDs Server assigned to the components (`component_id`), and
+`drasi_component_info` maps each ID to its name. `python3 scripts/demo.py metrics` does that mapping and totals two
 counters for each query: the events it processed and the changes it made to
 its results:
 
@@ -529,11 +592,12 @@ settings are active. Server can also export traces and metrics over OTLP; see
 
 ### Restarts
 
-Query state is kept in memory. After a Server restart, the PostgreSQL
-bootstrap reloads the policy, Kubernetes lists the current Deployments, and
-the OTel views fill in again from the next exports. Telemetry sent while
-Server was stopped is not replayed, and reactions do not report changes that
-happened in the meantime.
+Query state is kept in memory. After a Server restart, the PostgreSQL source
+resumes from its replication position, kept in the instance's durable storage
+under `.runtime/data`, and its bootstrap provider reloads the policy; the
+relay sends the current Deployments again; and the OTel views fill in again
+from the next exports. Telemetry sent while Server was stopped is not
+replayed, and reactions do not report changes that happened in the meantime.
 
 ## Optional: Webhook Alerts
 The dashboard is for watching. The same alert starts and ends can trigger an
@@ -544,13 +608,13 @@ account. Do not send private data to an unapproved endpoint.
 1. Choose where messages go:
    - **Discord:** create a webhook for the channel and copy its URL. Treat the
      token as a secret.
-   - **Local receiver:** open a third terminal in `tutorials/otel-observability/`
+   - **Local receiver:** open a fourth terminal in `tutorials/otel-observability/`
      and run `python3 ../../scripts/webhook_receiver.py`. It prints
      `Listening on http://127.0.0.1:8390/ (Ctrl+C to stop)`; use
      `http://127.0.0.1:8390/` as the webhook URL.
 2. Uncomment the `discord-alerts` reaction at the bottom of `server-config.yaml`
-   (remove the first `# ` on each line), keeping it inside
-   `instances[0].reactions`. The local build already includes
+   (remove the first `# ` on each line), keeping it aligned with the
+   `dashboard` and `console-log` reactions under the definition's `reactions`. The local build already includes
    `drasi-reaction-http`; no plugin download is needed.
 3. Stop only Server, set `DISCORD_WEBHOOK_URL` to the webhook or receiver URL in
    your shell, and run `python3 scripts/demo.py start`. Leave the cluster and
@@ -561,8 +625,8 @@ The reaction subscribes to [`slo-alert-notices`](#notify-only-when-an-alert-star
 `deleted` templates read `before.*`, and each posts a Discord
 `{"content": "..."}` body.
 
-Then, in Terminal 2, waiting for each change to appear on the dashboard before
-the next command:
+Then, in Terminal 2, waiting for each change to appear on the dashboard page
+before the next command:
 
 ```bash
 python3 scripts/demo.py roll v42
@@ -611,11 +675,12 @@ between:
 • **Service:** `checkout`
 ```
 
-The HTTP reaction needs a template for every kind of change it can receive. For
-a change without one, it sends its own default JSON body to
-`<webhook URL>/changes/<query ID>`, which is not a Discord webhook address.
-Subscribed to `slo-alert` directly, it would send one such request for each
-latency update during an alert. If a delivery fails, the reaction retries and
-then stops with an `Error` status until you start it again; the
-[High Risk Containers](../high-risk-containers/) webhook step walks through
-that recovery.
+The HTTP reaction needs a template for every kind of change it should post.
+For a change without one it sends, by default (`unroutedChanges: send`), its
+own JSON body to `<webhook origin>/changes/<query>`, which is not a Discord
+webhook address; `unroutedChanges: ignore` skips such changes instead.
+Subscribed to `slo-alert` directly, it would post for each latency update
+during an alert. If a delivery fails, the graph keeps the change and retries
+it with a growing wait, and the reaction reports an `Error` status until a
+delivery succeeds; the [High Risk Containers](../high-risk-containers/#delivery-failure)
+webhook step walks through that recovery.

@@ -16,7 +16,7 @@ name: ${COMPOSE_PROJECT_NAME:-building-comfort-cg}
 
 services:
   postgres:
-    image: docker.io/library/postgres:14-alpine
+    image: docker.io/library/postgres:16-alpine
     container_name: ${COMPOSE_PROJECT_NAME:-building-comfort-cg}-postgres
     labels:
       io.drasi.building-comfort.path: "${DRASI_TUTORIAL_DIR:-unmanaged}"

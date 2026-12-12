@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!-- Copyright 2026 The Drasi Authors. Licensed under the Apache License, Version 2.0. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Drasi live results</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #1f2933; }
+    header { display: flex; gap: 1rem; align-items: center; }
+    #status { color: #52606d; }
+    section { margin: 1rem 0; }
+    h2 { font-size: 1.05rem; margin: 0.5rem 0; }
+    table { border-collapse: collapse; min-width: 20rem; }
+    td { border: 1px solid #d9e2ec; padding: 0.25rem 0.5rem; font-size: 0.9rem; }
+    td.heading { background: #f0f4f8; font-weight: 600; }
+    #events { font-family: ui-monospace, monospace; font-size: 0.8rem; color: #52606d; }
+  </style>
+  <script src="viewer.js"></script>
+</head>
+<body>
+  <header>
+    <h1 id="title">Drasi live results</h1>
+    <button id="connect" type="button">Reconnect</button>
+  </header>
+  <p id="status">Connecting...</p>
+  <div id="outputs"></div>
+  <h2>Changes</h2>
+  <ul id="events"></ul>
+</body>
+</html>

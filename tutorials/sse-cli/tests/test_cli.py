@@ -21,10 +21,17 @@ BINARY = os.environ.get("DRASI_SSE_CLI")
 class CliTests(unittest.TestCase):
     def setUp(self):
         self.requests = []
-        self.payload = b'data: {"queryId":"q","results":[],"timestamp":1}\n\n'
+        self.payload = (
+            'data: {"output":{"alias":"q","component":"c","port":"out"},'
+            '"sequence":1,"publishedAt":1,"changes":[]}\n\n'
+        ).encode()
         self.content_type = "text/event-stream; charset=utf-8"
-        self.create_status = 200
-        self.create_body = b'{"success":true,"data":{"message":"created"}}'
+        self.snapshot = [{"operation": "ADD", "identity": {"namespace": "n", "id": "1"},
+                          "after": {"MessageText": "Hello World", "Count": 2}}]
+        self.position = "0"
+        self.snapshot_failures = 0
+        self.create_status = 201
+        self.create_body = b'{"success":true,"data":{"revision":2}}'
         self.delete_status = 200
         self.keep_open = False
         self.connected = threading.Event()
@@ -50,6 +57,21 @@ class CliTests(unittest.TestCase):
 
             def do_GET(self):
                 case.requests.append(("GET", self.path, None))
+                if self.path.startswith("/snapshot/"):
+                    if case.snapshot_failures:
+                        case.snapshot_failures -= 1
+                        self.send_response(503)
+                        self.end_headers()
+                        self.wfile.write(b"The output snapshot is not ready")
+                        return
+                    body = json.dumps(case.snapshot).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("x-drasi-output-position", case.position)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", case.content_type)
                 self.end_headers()
@@ -72,11 +94,9 @@ class CliTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=5)
 
-    def command(self, *extra, direct=False, attach=False):
+    def command(self, *extra, direct=False):
         if direct:
             mode = ["--sse-url", f"{self.base}/events"]
-        elif attach:
-            mode = ["--server", self.base, "--instance", "selected", "--query", "q", "--attach"]
         else:
             mode = [
                 "--server", self.base, "--instance", "selected", "--query", "q",
@@ -84,25 +104,39 @@ class CliTests(unittest.TestCase):
             ]
         return [BINARY, *mode, *extra]
 
-    def execute(self, *extra, direct=False, attach=False):
+    def execute(self, *extra, direct=False):
         return subprocess.run(
-            self.command(*extra, direct=direct, attach=attach),
-            text=True, capture_output=True, timeout=10,
+            self.command(*extra, direct=direct),
+            text=True, capture_output=True, timeout=20,
         )
 
     def assert_cleanup(self):
         post = next(item for item in self.requests if item[0] == "POST")
         self.assertEqual(post[1], "/api/v1/instances/selected/reactions")
-        expected = f"{post[1]}/{post[2]['id']}"
+        self.assertEqual(post[2]["kind"], "drasi.network/sse-reaction")
+        self.assertEqual(post[2]["inputs"], ["q"])
+        expected = f"{post[1]}/{post[2]['name']}"
         self.assertIn(("DELETE", expected, None), self.requests)
         return post[2]
 
-    def test_adapter_payload_log_and_disconnect_cleanup(self):
+    def outputs(self, stdout):
+        decoder, values, rest = json.JSONDecoder(), [], stdout.lstrip()
+        while rest:
+            value, end = decoder.raw_decode(rest)
+            values.append(value)
+            rest = rest[end:].lstrip()
+        return values
+
+    def test_snapshot_then_later_changes_log_and_disconnect_cleanup(self):
+        self.position = "1"
+        already = {"output": {"alias": "q"}, "sequence": 1, "changes": [{"operation": "ADD"}]}
+        later = {"output": {"alias": "q"}, "sequence": 2, "changes": [
+            {"operation": "REPLACE", "identity": {"namespace": "n", "id": "1"},
+             "before": {"name": "café"}, "after": {"large": 18446744073709551615}}]}
         self.payload = (
             'data: {"type":"heartbeat","ts":1}\r\n\r\n'
-            'data: {"queryId":"q",\r\n'
-            'data: "results":[{"type":"DELETE","data":{"name":"café"},'
-            '"row_signature":18446744073709551615}],"timestamp":1}\r\n\r\n'
+            f"data: {json.dumps(already)}\r\n\r\n"
+            f"data: {json.dumps(later)}\r\n\r\n"
         ).encode()
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "events.json"
@@ -110,35 +144,25 @@ class CliTests(unittest.TestCase):
             self.assertEqual(log.read_text(), result.stdout)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("SSE stream closed", result.stderr)
-        self.assertEqual(json.loads(result.stdout)["results"][0]["row_signature"], 2**64 - 1)
-        self.assertEqual(self.assert_cleanup()["host"], "127.0.0.1")
+        self.assertIn("1 current row(s) at position 1", result.stderr)
+        snapshot, change = self.outputs(result.stdout)
+        self.assertEqual(snapshot, self.snapshot)
+        self.assertEqual(change["sequence"], 2)
+        self.assertEqual(change["changes"][0]["after"]["large"], 2**64 - 1)
+        self.assertEqual(self.assert_cleanup()["config"]["host"], "127.0.0.1")
+        paths = [path for method, path, _ in self.requests if method == "GET"]
+        self.assertEqual(paths, ["/events", "/snapshot/q"])
 
-    def test_attach_prints_snapshot_then_changes_without_a_reaction(self):
-        snapshot = [{"MessageText": "Hello World", "Count": 2}]
-        change = {
-            "query_id": "q", "sequence": 7, "timestamp": "2026-11-22T06:49:30Z",
-            "results": [{"type": "aggregation", "row_signature": 2**64 - 1,
-                         "before": {"MessageText": "Hello World", "Count": 2},
-                         "after": {"MessageText": "Hello World", "Count": 3}}],
-            "metadata": {},
-        }
-        self.payload = (
-            ": heartbeat\n\n"
-            f"event: snapshot\ndata: {json.dumps(snapshot)}\n\n"
-            f"data: {json.dumps(change)}\n\n"
-        ).encode()
-        result = self.execute(attach=True)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(self.requests, [("GET", "/api/v1/instances/selected/queries/q/attach", None)])
-        decoder = json.JSONDecoder()
-        first, end = decoder.raw_decode(result.stdout)
-        second, _ = decoder.raw_decode(result.stdout[end:].lstrip())
-        self.assertEqual(first, snapshot)
-        self.assertEqual(second["results"][0]["row_signature"], 2**64 - 1)
-        self.assertIn("1 current row(s)", result.stderr)
-        self.assertIn("SSE stream closed", result.stderr)
+    def test_snapshot_only_waits_until_ready_and_removes_the_reaction(self):
+        self.snapshot_failures = 2
+        result = self.execute("--snapshot")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.outputs(result.stdout), [self.snapshot])
+        self.assert_cleanup()
+        paths = [path for method, path, _ in self.requests if method == "GET"]
+        self.assertEqual(paths, ["/snapshot/q"] * 3)
 
-    def test_existing_native_endpoint_is_never_created_or_deleted(self):
+    def test_existing_endpoint_is_never_created_or_deleted(self):
         payload = {
             "output": {"alias": "items", "component": "source", "port": "out"},
             "sequence": 42, "publishedAt": 123, "changes": [
@@ -167,7 +191,6 @@ class CliTests(unittest.TestCase):
                 result = self.execute()
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(diagnostic, result.stderr)
-                self.assertEqual(result.stdout, "")
                 self.assert_cleanup()
 
     def test_bad_log_path_does_not_create_a_reaction(self):
@@ -179,36 +202,38 @@ class CliTests(unittest.TestCase):
 
     def test_ambiguous_create_failure_is_reported_without_retry(self):
         self.create_status = 500
-        self.create_body = b'{"success":false,"error":{"code":"PERSISTENCE_FAILED","message":"applied but persistence failed"}}'
+        self.create_body = b'{"code":"PERSISTENCE_FAILED","message":"applied but persistence failed"}'
         result = self.execute()
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("PERSISTENCE_FAILED", result.stderr)
         self.assertIn("Creation was not confirmed", result.stderr)
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(self.requests[0][0], "POST")
-        self.assertIn(self.requests[0][2]["id"], result.stderr)
+        self.assertIn(self.requests[0][2]["name"], result.stderr)
         self.assertEqual(result.stdout, "")
 
-    def test_ctrl_c_cleanup_and_cleanup_failure_exit_status(self):
+    def test_ctrl_c_and_sigterm_cleanup_and_cleanup_failure_exit_status(self):
         self.keep_open = True
-        for delete_status, exit_status in [(200, 0), (500, 1)]:
-            with self.subTest(delete_status=delete_status):
+        for delete_status, exit_status, stop in [
+                (200, 0, signal.SIGINT), (500, 1, signal.SIGINT), (200, 0, signal.SIGTERM)]:
+            with self.subTest(delete_status=delete_status, signal=stop):
                 self.requests.clear()
                 self.connected.clear()
                 self.delete_status = delete_status
                 process = subprocess.Popen(
-                    self.command("--sse-host", "0.0.0.0"),
-                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    self.command(), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 )
                 try:
                     self.assertTrue(self.connected.wait(5), "CLI did not connect")
-                    lines = []
-                    while True:
+                    lines, closed = [], 0
+                    while closed < 2:
                         line = process.stdout.readline()
                         lines.append(line)
-                        if line in ("}\n", ""):
+                        if line == "":
                             break
-                    process.send_signal(signal.SIGINT)
+                        if line in ("]\n", "}\n"):
+                            closed += 1
+                    process.send_signal(stop)
                     stdout, stderr = process.communicate(timeout=10)
                     stdout = "".join(lines) + stdout
                 finally:
@@ -216,8 +241,10 @@ class CliTests(unittest.TestCase):
                         process.kill()
                         process.communicate()
                 self.assertEqual(process.returncode, exit_status, stderr)
-                self.assertEqual(json.loads(stdout)["queryId"], "q")
-                self.assertEqual(self.assert_cleanup()["host"], "0.0.0.0")
+                snapshot, change = self.outputs(stdout)
+                self.assertEqual(snapshot, self.snapshot)
+                self.assertEqual(change["sequence"], 1)
+                self.assert_cleanup()
                 if delete_status == 500:
                     self.assertIn("Failed to delete reaction", stderr)
 

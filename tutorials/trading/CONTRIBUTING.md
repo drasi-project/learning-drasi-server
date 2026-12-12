@@ -25,15 +25,14 @@ transactions, brokerage accounts or unrelated external integrations.
 
 ## Query and output conventions
 
-Declare query inputs with `inputs`, using component names, `{ id }` objects or
-`{ component, port? }` objects; set `queryLanguage: 'Cypher'`; and set
-`result.label` when a downstream query needs a specific label for the nodes a
-query publishes. The SSE reaction sends the message format the `@drasi/react`
-client expects (`queryId`, `results`, `timestamp`).
-
-Generate `native-computation.json` only with `demo.py build`, which exports the
-queries from `app/src/services/queries.ts` with their joins, input order and
-result settings. After changing which queries are installed, start a fresh run.
+Declare query inputs with `inputs`, using the names of the upstream sources
+or queries, and set `result.label` when a downstream query needs a specific
+label for the nodes a query publishes (the default is `Result`). The app
+merges its queries and its SSE reaction into the instance's definition
+(`app/src/drasi/config.ts`); the reaction sends standard graph changes, each
+naming its query in `output.alias`, and serves each query's current rows at
+`/snapshot/<query>`. After changing which queries the app declares, start a
+fresh run.
 
 ## Checks
 

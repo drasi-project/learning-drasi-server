@@ -4,13 +4,11 @@
 """Run the existing sibling Server Trading application on an isolated local database."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
-import shlex
-import shutil
 import signal
 import socket
 import subprocess
@@ -29,20 +27,19 @@ EXAMPLE = SERVER / "examples/trading"
 APP = EXAMPLE / "app"
 STATE = TUTORIAL / ".runtime"
 INSTANCE = "trading-server"
-EXERCISE_IDS = {
-    "tutorial-price-alerts": "10461b0d-336b-4084-8cc9-1fd20c647c1a",
-    "tutorial-price-alert-count": "a6b57b25-6e73-4731-b06f-ea2459f56fdc",
-}
+# The app's SSE reaction, which streams every Trading query to the dashboard.
+TRADING_REACTION = "sse-stream"
 TRADING_QUERY_NAMES = {
     "watchlist-query", "portfolio-query", "top-gainers-query", "top-losers-query",
     "high-volume-query", "price-ticker-query", "sector-performance-query",
     "portfolio-summary-query", "active-orders-query", "stale-orders-query",
     "expiring-orders-query",
 }
+TRADING_SOURCE_NAMES = {"postgres-stocks", "postgres-broker", "price-feed"}
 PLUGINS = (
-    "drasi-computation-transformer-query",
-    "drasi-computation-source-postgres", "drasi-computation-bootstrap-postgres",
-    "drasi-computation-source-http", "drasi-computation-bootstrap-http", "drasi-reaction-sse",
+    "drasi-transformer-query",
+    "drasi-source-postgres", "drasi-bootstrap-postgres",
+    "drasi-source-http", "drasi-bootstrap-http", "drasi-reaction-sse",
 )
 
 
@@ -51,11 +48,6 @@ def command(args, *, cwd=EXAMPLE, env=None, data=None):
         list(map(str, args)), cwd=cwd, env=env, input=data,
         text=True, capture_output=True, check=True, timeout=600,
     ).stdout.strip()
-
-
-def digest(path):
-    with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def local_build():
@@ -69,48 +61,27 @@ def build():
         raise RuntimeError("Stop this tutorial before rebuilding; server.lock is present")
     local_build().build(STATE, PLUGINS, server_repo=SERVER)
     binary, plugins = local_build().verified_build(STATE, PLUGINS)
-    target = Path(os.environ.get("CARGO_TARGET_DIR", SERVER / "target")).resolve()
-    print("Building Trading's native metadata generator and existing React package...", flush=True)
-    command(["cargo", "build", "--locked", "--manifest-path", SERVER / "Cargo.toml",
-             "--target-dir", target, "--example", "native-postgres"], cwd=SERVER)
+    print("Building the @drasi/react package and type-checking the Trading app...", flush=True)
     command(["npm", "run", "build"], cwd=SERVER / "dev-tools/react")
-    command(["node", "--import", "tsx", "scripts/export-native-recipe.ts",
-             target / "debug/examples/native-postgres", plugins], cwd=APP)
     command([APP / "node_modules/.bin/tsc", "--noEmit"], cwd=APP)
-    generator = STATE / "native-postgres"
-    shutil.copy2(target / "debug/examples/native-postgres", generator)
-    bundle = APP / "public/native-computation.json"
-    record = {"server": str(binary), "generator": str(generator), "plugins": str(plugins),
-              "generator_sha256": digest(generator), "bundle_sha256": digest(bundle)}
-    (STATE / "trading-build.json").write_text(json.dumps(record, indent=2) + "\n")
-    print(f"Matching local Trading build ready: {STATE / 'trading-build.json'}")
+    print(f"Matching local Trading build ready: {binary}")
 
 
 def verified_build():
-    binary, plugins = local_build().verified_build(STATE, PLUGINS)
-    record = json.loads((STATE / "trading-build.json").read_text())
-    generator = Path(record["generator"])
-    if (record["server"] != str(binary) or record["plugins"] != str(plugins)
-            or digest(generator) != record["generator_sha256"]
-            or digest(APP / "public/native-computation.json") != record["bundle_sha256"]):
-        raise RuntimeError("Trading build or generated bundle changed; run demo.py build again")
-    return binary, plugins, generator
+    return local_build().verified_build(STATE, PLUGINS)
 
 
-def source_settings(output):
-    """Parse the generator's `export NAME='value'` lines into environment variables."""
-    settings = {}
-    for line in output.splitlines():
-        if not line.strip():
-            continue
-        words = shlex.split(line)
-        if len(words) != 2 or words[0] != "export" or "=" not in words[1]:
-            raise RuntimeError(f"Unexpected source settings line: {line!r}")
-        name, value = words[1].split("=", 1)
-        settings[name] = value
-    if not settings:
-        raise RuntimeError("The generator returned no source settings")
-    return settings
+def server_config(port):
+    """The example's sources-only configuration, bound to loopback on `port`."""
+    text = (EXAMPLE / "server/trading-sources-only.yaml").read_text()
+    if "        id: trading-server\n" not in text or re.search(r"^      (transformers|reactions):", text, re.M):
+        raise RuntimeError("Trading server configuration must declare only the trading-server sources")
+    for pattern, value in ((r"^host: .*$", "host: 127.0.0.1"), (r"^port: .*$", f"port: {int(port)}"),
+                           (r"^persistConfig: .*$", "persistConfig: false")):
+        text, count = re.subn(pattern, value, text, flags=re.M)
+        if count != 1:
+            raise RuntimeError(f"Expected one top-level {value.split(':')[0]} setting in the Trading configuration")
+    return text
 
 
 def request(url, body=None, method=None):
@@ -146,59 +117,45 @@ def wait_for(description, check, children=(), timeout=60):
 def runtime_ready(body):
     return (body.get("success") is True
             and body.get("data", {}).get("instanceId") == INSTANCE
-            and body["data"].get("runtime") == "computationGraph"
             and body["data"].get("running") is True)
 
 
-def component_id(name):
-    try:
-        return EXERCISE_IDS[name]
-    except KeyError as error:
-        raise ValueError(f"Unknown configured component name: {name}") from error
+def components(server_url):
+    """Name -> {id, role, status} of the instance's components, from its runtime."""
+    body = request(server_url + f"/api/v1/instances/{INSTANCE}/runtime")
+    if not runtime_ready(body):
+        raise RuntimeError(f"Expected {INSTANCE} to be running: {body}")
+    return {item["name"]: item for item in body["data"]["components"] if not item.get("owner")}
 
 
-def component_map(items, expected_names):
-    identities = {}
-    for item in items:
-        component_id = item.get("id")
-        name = item.get("name")
+def trading_ready(server_url):
+    """True once the app's queries and SSE reaction are merged and every query runs."""
+    current = components(server_url)
+    queries = {name for name, item in current.items() if item["role"] == "query"}
+    failed = sorted(name for name in queries if current[name]["status"] == "Error")
+    if failed:
+        raise RuntimeError(f"Trading queries failed: {failed}")
+    return (TRADING_QUERY_NAMES <= queries and TRADING_SOURCE_NAMES <= set(current)
+            and TRADING_REACTION in current
+            and all(current[name]["status"] == "Running"
+                    for name in (*TRADING_QUERY_NAMES, *TRADING_SOURCE_NAMES, TRADING_REACTION)))
+
+
+def snapshot(sse_url, query, timeout=60):
+    """The current rows of `query`, from an SSE reaction's snapshot route."""
+    deadline = time.monotonic() + timeout
+    while True:
         try:
-            if str(uuid.UUID(component_id)) != component_id:
-                raise ValueError
-        except (AttributeError, TypeError, ValueError) as error:
-            raise RuntimeError(f"Invalid component UUID for {name!r}: {component_id!r}") from error
-        if not isinstance(name, str) or not name or name in identities:
-            raise RuntimeError(f"Invalid or duplicate component name: {name!r}")
-        identities[name] = component_id
-    if set(identities) != set(expected_names):
-        raise RuntimeError(f"Component names do not match: {set(identities)}")
-    return identities
-
-
-TRADING_SOURCE_NAMES = {"postgres-stocks", "postgres-broker", "price-feed"}
-
-
-def validate_source_config(config):
-    instances = config.get("instances")
-    if not isinstance(instances, list) or len(instances) != 1:
-        raise RuntimeError("Trading server configuration must declare exactly one instance")
-    instance = instances[0]
-    if instance.get("id") != INSTANCE:
-        raise RuntimeError("Trading instance identity is invalid")
-    # The app installs the complete native group; the Server starts empty.
-    if instance.get("sources") or instance.get("queries") or instance.get("reactions"):
-        raise RuntimeError("Trading server configuration must start without components")
-
-
-def installed_components(server_url, kind, expected_names):
-    response = request(server_url + f"/api/v1/instances/{INSTANCE}/{kind}")
-    if response.get("success") is not True:
-        raise RuntimeError(f"Could not inspect Trading {kind} identities: {response}")
-    return component_map(response["data"], expected_names)
+            with urlopen(f"{sse_url}/snapshot/{query}", timeout=10) as response:
+                return [change["after"] for change in json.load(response)]
+        except URLError as error:
+            if getattr(error, "code", None) not in (None, 404, 429, 503) or time.monotonic() >= deadline:
+                raise RuntimeError(f"Snapshot of {query} failed: {error}") from error
+            time.sleep(0.25)
 
 
 def run(no_prices):
-    binary, plugins, generator = verified_build()
+    binary, plugins = verified_build()
     STATE.mkdir(parents=True, exist_ok=True)
     lock = STATE / "server.lock"
     # One foreground owner; never infer permission to take over another run.
@@ -259,10 +216,8 @@ def run(no_prices):
                "TRADING_PRICE_SOURCE_URL": urls["source"],
                "VITE_DRASI_SERVER_URL": urls["server"], "VITE_TRADING_API_URL": urls["api"],
                "VITE_TRADING_SSE_HOST": "127.0.0.1", "VITE_TRADING_SSE_PORT": str(ports["sse"]),
-               "VITE_TRADING_SSE_URL": urls["sse"] + "/events"}
-        recipe = EXAMPLE / "server/trading-native-recipe.json"
-        for source in TRADING_SOURCE_NAMES:
-            env.update(source_settings(command([generator, "settings", recipe, source], env=env)))
+               "VITE_TRADING_SSE_URL": urls["sse"] + "/events",
+               "VITE_TRADING_APP_ORIGIN": urls["app"]}
 
         def start(name, args, cwd=work):
             log = (work / f"{name}.log").open("w")
@@ -272,18 +227,17 @@ def run(no_prices):
 
         start("trading-api", [sys.executable, EXAMPLE / "mock-generator/trading_api.py"])
         wait_for("Trading API", lambda: request(urls["api"] + "/health")["status"] == "healthy", children)
-        config = json.loads(command([generator, "inspect", EXAMPLE / "server/trading-sources-only.yaml"]))
-        validate_source_config(config)
-        config.update({"host": "127.0.0.1", "port": ports["server"], "enableUi": False,
-                       "persistConfig": False, "autoInstallPlugins": False})
-        config_path = work / "server.json"
-        config_path.write_text(json.dumps(config, indent=2) + "\n")
+        config_path = work / "server.yaml"
+        config_path.write_text(server_config(ports["server"]))
         start("server", [binary, "--config", config_path, "--plugins-dir", plugins, "--skip-verification"])
         wait_for("trading-server running",
                  lambda: runtime_ready(request(urls["server"] + f"/api/v1/instances/{INSTANCE}/runtime")),
                  children)
-        setup = command(["node", "--import", "tsx", "scripts/qualify-native-setup.ts"], cwd=APP, env=env)
+        # The app merges its eleven queries and SSE reaction into the instance.
+        setup = command(["node", "--import", "tsx", "scripts/qualify-setup.ts"], cwd=APP, env=env)
         (work / "app-setup.log").write_text(setup + "\n")
+        wait_for("Trading queries and SSE reaction running", lambda: trading_ready(urls["server"]),
+                 children, timeout=180)
         start("app", ["node", APP / "node_modules/vite/bin/vite.js",
                       "--host", "127.0.0.1", "--port", ports["app"], "--strictPort"], cwd=APP)
 
@@ -292,13 +246,12 @@ def run(no_prices):
                 return response.status == 200
 
         wait_for("Trading dashboard", app_ready, children)
-        source_ids = installed_components(urls["server"], "sources", TRADING_SOURCE_NAMES)
-        query_ids = installed_components(urls["server"], "queries", TRADING_QUERY_NAMES)
+        identities = {name: item["id"] for name, item in components(urls["server"]).items()}
         if not no_prices:
             start("prices", [sys.executable, EXAMPLE / "mock-generator/simple_price_generator.py"])
         (work / "endpoints.json").write_text(json.dumps(
             {"instance": INSTANCE, "urls": urls, "container": container, "owner_pid": os.getpid(),
-             "components": {**source_ids, **query_ids},
+             "components": identities,
              "random_prices": not no_prices}, indent=2) + "\n")
         print(f"\nDashboard: {urls['app']}\nRun directory: {work}\n"
               "Ctrl+C stops only this run and removes its disposable database. Logs are retained.", flush=True)
@@ -335,21 +288,9 @@ def run(no_prices):
 
 def verify(work):
     record = json.loads((work / "endpoints.json").read_text())
-    api = record["urls"]["server"] + f"/api/v1/instances/{INSTANCE}"
-    if not runtime_ready(request(api + "/runtime")):
-        raise RuntimeError("Expected trading-server to be running")
-    queries = request(api + "/queries")
-    if queries.get("success") is not True or len(queries["data"]) != 11:
-        raise RuntimeError("Expected all eleven Trading queries")
-    component_map(queries["data"], TRADING_QUERY_NAMES)
-    if any(query["status"] != "Running" for query in queries["data"]):
-        raise RuntimeError("Some Trading queries are not Running")
-    observations = {}
-    for query in queries["data"]:
-        response = request(api + f"/queries/{query['id']}/results")
-        if response.get("success") is not True or not isinstance(response.get("data"), list):
-            raise RuntimeError(f"Invalid result snapshot for {query['id']}")
-        observations[query["name"]] = response["data"]
+    if not trading_ready(record["urls"]["server"]):
+        raise RuntimeError("Expected all eleven Trading queries and the SSE reaction to be Running")
+    observations = {query: snapshot(record["urls"]["sse"], query) for query in sorted(TRADING_QUERY_NAMES)}
     if len(observations["price-ticker-query"]) != 50 or len(observations["portfolio-query"]) != 8:
         raise RuntimeError("Expected full 50-price seed and eight demo positions before editing")
     if len(observations["portfolio-summary-query"]) != 1:
@@ -360,18 +301,19 @@ def verify(work):
 
 def graph(work):
     record = json.loads((work / "endpoints.json").read_text())
-    body = request(record["urls"]["server"] + f"/api/v1/instances/{INSTANCE}/computation")
-    if body.get("success") is not True:
-        raise RuntimeError(f"Could not read the computation graph: {body}")
+    api = record["urls"]["server"] + f"/api/v1/instances/{INSTANCE}"
+    definition, runtime = request(api + "/definition"), request(api + "/runtime")
+    if definition.get("success") is not True or runtime.get("success") is not True:
+        raise RuntimeError(f"Could not read the instance: {definition} {runtime}")
     sys.path.insert(0, str(LEARNING / "scripts"))
     import graph_view
-    print(graph_view.render(body["data"], INSTANCE))
+    print(graph_view.render(definition["data"], runtime["data"], INSTANCE))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser("build", help="Build matching local binaries, plugins and native Trading bundle")
+    actions.add_parser("build", help="Build matching local Server, plugins and the React package")
     runner = actions.add_parser("run", help="Run the real app against fresh isolated Podman data")
     runner.add_argument("--no-prices", action="store_true", help="Keep bootstrap prices for deterministic exercises")
     checker = actions.add_parser("verify", help="Read and save the initial real query snapshots")

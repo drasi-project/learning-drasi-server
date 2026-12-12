@@ -1,27 +1,26 @@
 # Drasi SSE CLI
 
-Watch a continuous query while changing its source data. The CLI has three
-modes:
+Watch a continuous query while changing its source data. Query results leave
+Drasi Server only through reactions, so the CLI adds one for you:
 
-- **Temporary reaction** (default): create an SSE reaction for the query, print
-  its JSON notifications, and delete the reaction when you press Ctrl-C.
-- **Attach** (`--attach`): read the query through the Server API. The stream
-  starts with the query's current rows and continues with every later change.
-  Nothing is created on the server.
+- **Watch** (default): add a temporary **SSE reaction** that reads the query,
+  print the query's current rows (the reaction's snapshot), then every later
+  change, and remove the reaction when you press Ctrl-C.
+- **Snapshot** (`--snapshot`): the same, but print the current rows and exit.
 - **Existing endpoint** (`--sse-url`): observe an SSE endpoint that already
   exists, without changing the server.
 
 This helper is built from this repository and runs against the Server and
 plugins built from your local checkouts, not a released binary or Server's
-separate `examples/sse-cli`. Each endpoint sends its own JSON format; the CLI
-prints whichever JSON the selected endpoint sends.
+separate `examples/sse-cli`. It prints the JSON the endpoint sends, without
+converting it.
 
 ## Build the local helper
 
 Use the existing sibling checkouts:
 
 ```text
-computation-graph/
+workspace/
   drasi-core/
   drasi-server/
   learning-drasi-server/
@@ -30,8 +29,8 @@ computation-graph/
 Build Server and its matching local `drasi-reaction-sse` plugin using the
 [Getting Started tutorial](../getting-started). Do not mix downloaded plugins
 with the local Server/Core build. The instance and query must already be
-running. The temporary-reaction mode also needs permission to create and delete
-reactions through the API (Server must not be read-only).
+running, and the instance must accept new reactions through the API (Server
+must not be read-only).
 
 The helper needs Python 3, `rustup`, Rust `1.95.0`, and the dependencies from its
 committed Cargo lockfile in the local Cargo cache. From `learning-drasi-server/`:
@@ -65,244 +64,191 @@ This receipt covers the CLI only, not Server or plugin provenance.
 
 ## Trigger and observe a change
 
-Keep the [Getting Started](../getting-started) server running. In another terminal:
+Keep the [Getting Started](../getting-started) server running. In another
+terminal (Getting Started's `python3 scripts/demo.py stream <query>` runs the
+same command):
 
 ```bash
 tutorials/sse-cli/bin/drasi-sse-cli \
   --server http://127.0.0.1:8180 \
   --instance getting-started-server \
-  --query ac1a10bb-59c8-4572-9bf7-c610f166c19d
+  --query message-counts --sse-port 8181
 ```
 
-Wait for `Connected to SSE stream`, then perform the tutorial's next
-message insert, update, or delete in its database terminal. The CLI is an
-observer, not a replacement source or a row cache. Check the resulting
-`results` array on your terminal, then press **Ctrl-C**. Status messages go to
-stderr; only JSON data goes to stdout.
+The CLI reports on stderr:
 
-The temporary reaction streams **future changes**, not an initial snapshot.
-Rows that existed before you connected do not appear. An aggregate can emit an
-update rather than an insert, and a row leaving a query is a query result
-deletion even if its source row was updated rather than deleted.
-
-## Attach to a query
-
-To start from the current rows, attach instead:
-
-```bash
-tutorials/sse-cli/bin/drasi-sse-cli \
-  --server http://127.0.0.1:8180 \
-  --instance getting-started-server \
-  --query message-counts --attach
+```text
+Creating SSE reaction 'sse-cli-488bed436efe' for query 'message-counts'... done.
+Connected to SSE stream at http://127.0.0.1:8181/events
+Snapshot of query 'message-counts': 4 current row(s) at position 0.
+Changes follow (Ctrl-C to stop).
 ```
 
-The CLI connects to
-`/api/v1/instances/getting-started-server/queries/message-counts/attach`. The
-first event is named `snapshot`; its data is the array of current rows. The CLI
-prints that array and reports `Snapshot of the query's N current row(s)` on
-stderr. Every later event is one result change, with a `sequence` number:
+Between the last two lines it prints the snapshot on stdout: a JSON array with
+one `ADD` per current row. Then perform the tutorial's next message insert,
+update, or delete in its database terminal and watch the change arrive. The
+CLI is an observer, not a replacement source or a row cache. Press **Ctrl-C**
+to stop; the CLI removes its reaction (`Reaction 'sse-cli-...' deleted.`).
+Status messages go to stderr; only JSON data goes to stdout.
+
+An aggregate such as `message-counts` reports a changed count as a `REPLACE`
+of its row, and a row leaving a query is a `DELETE` even if its source row was
+updated rather than deleted.
+
+To print only the current rows, add `--snapshot`. The CLI adds the reaction,
+reads its snapshot, removes the reaction and exits.
+
+## What the CLI prints
+
+Each item of the snapshot array is one current row:
 
 ```json
 {
-  "query_id": "ac1a10bb-59c8-4572-9bf7-c610f166c19d",
-  "sequence": 2,
-  "timestamp": "2026-11-22T07:05:20.806076Z",
-  "results": [
-    {
-      "type": "aggregation",
-      "before": {"Count": 2, "MessageText": "Hello World"},
-      "after": {"Count": 3, "MessageText": "Hello World"},
-      "row_signature": 2186641145172575182
-    }
-  ],
-  "metadata": {"processed_by": "drasi-core", "result_count": 1}
+  "operation": "ADD",
+  "identity": {
+    "namespace": "drasi.output/a2a760abdb4f2e4057648a3c66220f0401c13ea34577f1bc83217da7aeff7229",
+    "id": "1e5882894543c3ce"
+  },
+  "after": {"Count": 2, "MessageText": "Hello World"},
+  "element": {"kind": "node", "labels": ["MessageCount"]},
+  "effectiveFrom": 1796835730458
 }
 ```
 
-The real payload also includes `query_name`, `input_alias`, more `metadata`,
-and a `profiling` object with processing timestamps. The snapshot and the
-changes come from one subscription, so no change falls between them. Attaching
-creates nothing on the server: no reaction, no port, and nothing to clean up.
-If the stream ends, attach again; the new stream starts with a fresh snapshot.
+Each later event is one batch of changes of the query's output:
+
+```json
+{
+  "output": {"alias": "message-counts", "component": "4d19e013-ddde-457e-ad09-6c5a12d5d892", "port": "out"},
+  "sequence": 1,
+  "publishedAt": 1796835732123,
+  "changes": [
+    {
+      "operation": "REPLACE",
+      "identity": {
+        "namespace": "drasi.output/a2a760abdb4f2e4057648a3c66220f0401c13ea34577f1bc83217da7aeff7229",
+        "id": "1e5882894543c3ce"
+      },
+      "before": {"Count": 2, "MessageText": "Hello World"},
+      "after": {"Count": 3, "MessageText": "Hello World"},
+      "element": {"kind": "node", "labels": ["MessageCount"]},
+      "effectiveFrom": 1796835732112
+    }
+  ]
+}
+```
+
+The CLI pretty-prints these, with keys sorted. Fields:
+
+| Field | Meaning |
+| --- | --- |
+| `operation` | `ADD`, `REPLACE` (a full new row), `PATCH` (only the properties being set) or `DELETE` |
+| `identity` | The row's identity; a later change to the same row carries the same identity |
+| `before`, `after` | The row before and after the change, where the change has them |
+| `output.alias` | The reaction's input, here the query's name |
+| `output.component` | The ID Server assigned to the query |
+| `sequence` | The change's position in that output |
+| `publishedAt` | When the reaction published it (Unix milliseconds), not business time |
+
+The CLI preserves nested objects, lists, nulls, large numbers, and every field
+the endpoint sends. It does not apply patches, merge a row cache, or infer
+missing images.
+
+### How the snapshot and the stream fit together
+
+The CLI opens the reaction's `/events` stream first, then reads
+`/snapshot/<query>`. The snapshot's `x-drasi-output-position` header says
+which `sequence` it already includes, so the CLI skips stream events up to
+that position: no change is lost or printed twice between the two. A reaction
+answers `503` until its input is ready; the CLI retries the snapshot for up to
+60 seconds.
 
 ## Command-line contract
 
 ```text
-drasi-sse-cli --server URL --instance ID --query ID [OPTIONS]
-drasi-sse-cli --server URL --instance ID --query ID --attach [--debug] [--log-file FILE]
+drasi-sse-cli --server URL --instance ID --query NAME [--snapshot] [OPTIONS]
 drasi-sse-cli --sse-url URL [--debug] [--log-file FILE]
 ```
 
 | Option | Meaning |
 | --- | --- |
 | `-s`, `--server` | Server API base URL; alternatively `DRASI_SERVER_URL` |
-| `-i`, `--instance` | Explicit instance; alternatively `DRASI_INSTANCE_ID` |
-| `-q`, `--query` | Existing query name or UUID; alternatively `DRASI_QUERY` |
-| `--attach` | Read the query's snapshot and changes through the Server API; creates no reaction |
+| `-i`, `--instance` | Instance containing the query; alternatively `DRASI_INSTANCE_ID` |
+| `-q`, `--query` | Name of the query; alternatively `DRASI_QUERY` |
+| `--snapshot` | Print the current rows and exit |
 | `-p`, `--sse-port` | Temporary reaction's HTTP port, default `8090`; choose an unused nonzero port |
 | `--sse-host` | Reaction bind IP, default **`127.0.0.1`** |
 | `--sse-url` | Connect to an existing endpoint; no creation or deletion |
-| `-d`, `--debug` | Show heartbeat timestamps and SSE protocol lines on stderr |
+| `-d`, `--debug` | Show heartbeats, skipped events and SSE protocol lines on stderr |
 | `-l`, `--log-file` | Append the same pretty-printed JSON as stdout to a file |
 | `-h`, `--help` | Show full usage |
 
-`--attach` cannot be combined with `--sse-port`, `--sse-host`, or `--sse-url`.
 `--sse-url` is a separate mode and cannot be combined with `--server`,
-`--instance`, `--query` (including their environment variables), `--sse-port`,
-or `--sse-host`.
+`--instance`, `--query` (including their environment variables),
+`--snapshot`, `--sse-port`, or `--sse-host`.
 
 The reaction binds loopback by default rather than exposing query results to the
-network. The CLI connects to `http://<server-host>:<sse-port>/events`; this
-listener is separate from the API port and serves HTTP even if the API uses
-HTTPS. If Server is remote, prefer an authenticated tunnel/proxy to an existing
-endpoint with `--sse-url`. Explicit `--sse-host 0.0.0.0` enables a remote
-reaction listener only when intended: secure that port yourself. The reaction
-does not add authentication or TLS. For IPv6 loopback, use `--sse-host ::1`
-and an appropriate `[::1]` Server URL.
+network. The CLI connects to `http://<server-host>:<sse-port>/`; this listener
+is separate from the API port and serves HTTP even if the API uses HTTPS. A
+reaction on any other address needs the reaction's own authentication, which
+the CLI does not configure. If Server is remote, prefer an authenticated
+tunnel or proxy to an existing endpoint with `--sse-url`. For IPv6 loopback,
+use `--sse-host ::1` and an appropriate `[::1]` Server URL.
 
 To watch two queries, run two terminals with different unused `--sse-port`
 values. Creation and deletion both address the selected instance; the CLI
-never chooses the first instance or removes a pre-existing reaction.
-
-## Know which stream you selected
-
-| Endpoint | JSON data contract |
-| --- | --- |
-| Temporary ordinary `kind: sse` reaction, `/events` | `queryId`, `results`, `timestamp` |
-| Existing native `drasi.network/sse-sink`, configured SSE path | `output`, `sequence`, `publishedAt`, `changes` |
-| Server API `/api/v1/instances/<instance>/queries/<query>/attach` (`--attach`) | Named `snapshot` event with a row array, then result changes using `query_id`, `sequence`, `timestamp`, `results`, `metadata` |
-
-These are **not interchangeable formats**. The CLI displays their JSON data
-without converting one to another. SSE `event:`, `id:`, comments, and retry
-fields are protocol metadata, shown only with `--debug`; they are not injected
-into stdout or the log. The one exception is a `snapshot` event, which the CLI
-announces on stderr. This is a JSON observer, not a protocol replay file.
-Custom endpoint templates must produce valid JSON; plain-text templates fail
-explicitly. JSON is parsed for formatting, not application-schema validation.
-
-### Ordinary reaction: query result diffs
-
-The `kind: sse` reaction sends each batch of row differences as one event. An
-insert into Getting Started's `all-messages` query looks like this:
-
-```json
-{
-  "queryId": "67ff1d64-e938-4a9b-b80e-074666bdef95",
-  "results": [
-    {
-      "data": {"From": "Bob", "Message": "Goodbye World", "MessageId": 7},
-      "row_signature": 12345,
-      "type": "ADD"
-    }
-  ],
-  "timestamp": 1795330145558
-}
-```
-
-`queryId` is the query's ID, even when you selected the query by name.
-`row_signature` identifies the result row; it comes from the query engine and is
-not a source primary key or a value generated by this CLI. Actual signatures
-and timestamps vary.
-
-| `type` | Fields carried by the adapter |
-| --- | --- |
-| `ADD` | `data`, `row_signature` |
-| `UPDATE` | `data`, `before`, `after`, `row_signature`, optional `grouping_keys` |
-| `DELETE` | `data`, `row_signature` |
-| `aggregation` | `before` (may be null), `after`, `row_signature` |
-| `noop` | No row change |
-
-For example, an update's `before` and `after` are siblings of `data`, not nested
-under it. All records in the received batch, including aggregation/noop records
-if emitted, are retained. The millisecond `timestamp` is when the reaction
-published the change; the reaction does not send the query's sequence number.
-Use `--attach` when you need it.
+never removes a reaction it did not add.
 
 ```bash
 tutorials/sse-cli/bin/drasi-sse-cli \
   -s http://127.0.0.1:8180 -i getting-started-server -q message-counts \
-  --log-file events.json | jq '.results[]'
+  --log-file events.json | jq '.changes[]?'
 ```
 
-The log is a sequence of pretty-printed JSON values, not a single JSON array or
-one-line NDJSON. Tools such as `jq` can read that sequence. Take care when passing
-64-bit row signatures to tools that round JSON numbers.
+The log is a sequence of pretty-printed JSON values (the snapshot array, then
+one object per event), not a single JSON array or one-line NDJSON. Tools such
+as `jq` can read that sequence.
 
-### Existing native sink: producer-neutral graph changes
+### Existing endpoint
 
-For an already-configured, owned native sink:
+For an already-configured SSE reaction, such as a tutorial's `dashboard`
+reaction:
 
 ```bash
-tutorials/sse-cli/bin/drasi-sse-cli --sse-url http://127.0.0.1:9010/events
+tutorials/sse-cli/bin/drasi-sse-cli --sse-url http://127.0.0.1:8381/events
 ```
 
-No instance or query is invented. A native output can come from a source,
-transformer, or query. For example, this is a patch followed by an identity-only
-delete (illustrative, not a promised emission from Getting Started):
-
-```json
-{
-  "output": {"alias": "items", "component": "inventory-source", "port": "out"},
-  "sequence": 42,
-  "publishedAt": 1793127600000,
-  "changes": [
-    {
-      "operation": "PATCH",
-      "identity": {"namespace": "inventory", "id": "item-1"},
-      "after": {"note": null},
-      "removedProperties": ["oldNote"]
-    },
-    {
-      "operation": "DELETE",
-      "identity": {"namespace": "inventory", "id": "item-2"}
-    }
-  ]
-}
-```
-
-Native operations are `ADD`, `REPLACE`, `PATCH`, and `DELETE`. `ADD`/`REPLACE`
-carry full after images; a `PATCH` after image contains only properties being
-set. Setting a property to null is different from removing it using
-`removedProperties`. Identity-only deletion has no manufactured row or before
-image. `element`, `before`, `after`, and `effectiveFrom` appear only if supplied.
-`publishedAt` is the sink's wall clock, not business/event time.
-
-The CLI preserves nested objects, lists, nulls, strings representing temporal
-values, large numbers, and all supplied change metadata. It does not apply
-patches, merge a row cache, infer missing images, or add `queryId` or row
-signatures to native data.
+No instance or query is involved, and nothing is created or deleted. The CLI
+prints each event as it arrives, starting with the next change; read the
+reaction's `/snapshot/<input>` yourself if you need the current rows.
 
 ## Transport, cleanup, and limits
 
-In temporary mode the CLI posts to
-`/api/v1/instances/<instance>/reactions` with `kind: "sse"`, a unique
-`sse-cli-<uuid>` ID, `queries: [<query>]`, `autoStart: true`, and the chosen
-host/port plus `ssePath: "/events"`. Server acknowledges the reaction before its
+The CLI adds the reaction with
+`POST /api/v1/instances/<instance>/reactions`: a unique `sse-cli-<id>` name,
+`kind: drasi.network/sse-reaction`, `inputs: [<query>]`, and the chosen host,
+port and `ssePath: /events`. Server acknowledges the reaction before its
 listener accepts connections, so the CLI retries refused connections for up to
-10 seconds. In attach mode the CLI only reads
-`/api/v1/instances/<instance>/queries/<query>/attach`.
+30 seconds. On exit it sends
+`DELETE /api/v1/instances/<instance>/reactions/<name>`.
 
 The parser assembles complete SSE events across HTTP chunks, handles UTF-8
 characters split between chunks, LF/CRLF/CR line endings, and joins multiple
 `data:` lines. Heartbeats of the form `{"type":"heartbeat","ts":123}` are
-excluded from stdout/logs; debug mode shows their real timestamp.
+excluded from stdout/logs; debug mode shows their timestamp.
 
-Ctrl-C after creation closes the connection and deletes **only this CLI's**
-reaction. Stream, JSON, UTF-8, stdout/log write, and cleanup failures produce
-diagnostics and a nonzero exit status. Opening a bad log path fails before
-creating a reaction. A failed create request reports the generated reaction ID
-to inspect if the remote server completed an ambiguous request. Forced
-termination or an unreachable server can prevent cleanup; do not assume a
-reaction was deleted unless deletion was confirmed.
+Ctrl-C (or SIGTERM) after creation closes the connection and deletes **only
+this CLI's** reaction. Stream, JSON, UTF-8, stdout/log write, and cleanup
+failures produce diagnostics and a nonzero exit status. Opening a bad log path
+fails before creating a reaction. A failed create request reports the
+generated reaction name to inspect if the server completed an ambiguous
+request. Forced termination or an unreachable server can prevent cleanup; list
+the instance's reactions (`GET .../reactions`) and delete only the
+`sse-cli-...` one.
 
-The CLI does **not** silently reconnect on EOF: a server close or lag
-disconnection may mean missing notifications, so it reports failure. Native
-and ordinary SSE sinks provide volatile notifications, not retained history,
-replay, or exactly-once delivery. Reconnect explicitly, and obtain a fresh
-snapshot if your downstream consumer maintains state. The native sink's
-`/snapshot/<alias>` is a separate point-in-time read; an `--attach` stream
-includes its own snapshot, so a new attachment is the simplest way to start
-again from current rows.
+The CLI does **not** silently reconnect when the stream ends: a server close
+may mean missed changes, so it reports failure. Run it again to start from a
+new snapshot.
 
 ## Contributor checks
 
@@ -318,11 +264,10 @@ DRASI_SSE_CLI="$PWD/tutorials/sse-cli/bin/drasi-sse-cli" \
   -s tutorials/sse-cli/tests -v
 ```
 
-Rust tests cover framing, event names, mode selection, binding, and payload
-preservation. Python tests cover provenance and a locally owned mock HTTP
-server's lifecycle, errors, Ctrl-C cleanup, logging, attach, and connect-only
-behavior. These are regression checks, **not live Drasi proof**. For live
-validation, run Getting Started's `bash scripts/run-end-to-end.sh`: it drives
-the CLI's temporary-reaction and attach modes against real source changes and
-confirms the temporary reactions disappear. A native sink needs its own live
-check; ordinary reaction evidence does not establish the native sink's format.
+Rust tests cover framing, mode selection, binding, the reaction body, and
+payload preservation. Python tests run the CLI against a locally owned mock
+server: snapshot handover, `--snapshot`, logging, errors, Ctrl-C and SIGTERM
+cleanup, and the connect-only mode. These are regression checks, **not live
+Drasi proof**. For live validation, run Getting Started's
+`bash scripts/run-end-to-end.sh`: it drives the CLI against real source
+changes and confirms its temporary reactions disappear.

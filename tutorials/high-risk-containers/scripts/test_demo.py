@@ -6,7 +6,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import socket
 import tempfile
 import unittest
@@ -215,48 +214,52 @@ class DemoTests(unittest.TestCase):
             demo.cleanup()
         clusters.assert_not_called()
 
-    def test_generated_config_keeps_authoring_file_unchanged(self):
-        self.record()
-        original = (demo.TUTORIAL / "server-config.yaml").read_text()
-        configured = demo.config().read_text()
-        self.assertIn("          - hrc-unit-check\n", configured)
-        self.assertIn("kubeconfigPath: " + json.dumps(str(self.directory / "kubeconfig.yaml")), configured)
-        self.assertEqual((demo.TUTORIAL / "server-config.yaml").read_text(), original)
-        self.assertIn("autoInstallPlugins: false", configured)
-        self.assertNotIn("\n  - ref:", configured)
+    def test_definition_relays_pods_into_an_http_source(self):
+        import yaml
+        config = yaml.safe_load((demo.TUTORIAL / "server-config.yaml").read_text())
+        self.assertFalse(config["autoInstallPlugins"])
+        definition = config["instances"][0]["definition"]
+        self.assertEqual(definition["sources"]["k8s"]["kind"], "drasi.network/http-source")
+        queries = definition["transformers"]
+        self.assertEqual(tuple(queries), demo.QUERIES)
+        self.assertEqual(queries["pod-containers"]["inputs"],
+                         [{"from": "k8s", "config": {"pipeline": ["extract-containers"]}}])
+        self.assertEqual(queries["high-risk-containers"]["inputs"], ["pod-containers", "devops"])
+        self.assertIn("MATCH (c:ContainerImage)-[:HAS_IMAGE]->(i:RiskyImage)",
+                      queries["high-risk-containers"]["config"]["query"])
+        self.assertEqual(demo.COMPONENTS, {*definition["sources"], *queries,
+                                           *definition["reactions"]})
 
-    def test_derived_input_has_no_source_only_selectors(self):
-        text = (demo.TUTORIAL / "server-config.yaml").read_text()
-        derived = re.search(r"          - component: pod-containers\n(.*?)          - component: devops",
-                            text, re.DOTALL)
-        self.assertIsNotNone(derived)
-        self.assertFalse(derived.group(1).strip())
-        self.assertIn("MATCH (c:ContainerImage)-[:HAS_IMAGE]->(i:RiskyImage)", text)
+    def test_relay_watches_only_the_owned_namespace(self):
+        record = self.record()
+        with patch.object(demo.subprocess, "Popen") as popen:
+            demo.relay()
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[argv.index("--resource") + 1], "pods")
+        self.assertTrue(argv[argv.index("--push-url") + 1].endswith(
+            f"/instances/{demo.INSTANCE}/sources/k8s/push"))
+        self.assertEqual(argv[argv.index("--namespace") + 1], record["run"])
+        self.assertEqual(argv[argv.index("--context") + 1], "k3d-" + record["run"])
+
+    def runtime(self, **changes):
+        return dict({"instanceId": demo.INSTANCE, "running": True, "revision": 1, "components": [
+            {"name": name, "status": "Running"} for name in demo.COMPONENTS]}, **changes)
 
     def test_runtime_identity_must_match(self):
         self.record()
-        with patch.object(demo, "api", return_value={
-            "instanceId": "different-server", "runtime": "computationGraph", "running": True,
-        }):
-            with self.assertRaisesRegex(RuntimeError, "Wrong runtime"):
+        with patch.object(demo, "api", return_value=self.runtime(instanceId="different-server")):
+            with self.assertRaisesRegex(RuntimeError, "Wrong instance"):
                 demo.check()
 
-    def test_graph_waiting_dependency_blocks_readiness(self):
+    def test_every_component_must_be_running(self):
         self.record()
-        responses = [
-            {"instanceId": demo.INSTANCE, "runtime": "computationGraph", "running": True},
-            [{"id": demo.component_id(name), "name": name, "status": "Running"}
-             for name in ("k8s", "devops")],
-            [{"id": demo.component_id(name), "name": name, "status": "Running"}
-             for name in demo.QUERIES],
-            [{"id": demo.component_id("high-risk-containers-dashboard"),
-              "name": "high-risk-containers-dashboard", "status": "Running"}],
-            {"graph": {"driverFailed": False}, "components": [
-                {"id": "pod-containers", "waitingFor": ["k8s"]}]},
-        ]
-        with patch.object(demo, "api", side_effect=responses):
-            with self.assertRaisesRegex(RuntimeError, "failed or waiting"):
+        starting = self.runtime()
+        starting["components"][0]["status"] = "Starting"
+        with patch.object(demo, "api", return_value=starting):
+            with self.assertRaisesRegex(RuntimeError, "not running"):
                 demo.check()
+        with patch.object(demo, "api", return_value=self.runtime()):
+            self.assertEqual(set(demo.check()["components"]), demo.COMPONENTS)
 
 
 if __name__ == "__main__":

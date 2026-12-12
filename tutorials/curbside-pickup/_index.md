@@ -4,19 +4,19 @@ title: "Curbside Pickup"
 linkTitle: "Curbside Pickup"
 weight: 40
 description: >
-  Build a real-time dashboard over PostgreSQL orders and MySQL vehicles, with a shared computation graph join and a browser console to drive the changes.
+  Build a real-time dashboard over PostgreSQL orders and MySQL vehicles, with a shared cross-database join and a browser console to drive the changes.
 ---
 
 Imagine a store running curbside pickup. The **retail team** manages customer orders in PostgreSQL and marks an order *ready* when it is prepared. Independently, the **physical operations team** tracks vehicles in MySQL, and a driver sets their location to *Curbside* when they arrive. The two systems never talk to each other.
 
-You want one live dashboard with six panels:
+You want one live dashboard with six tables:
 
-- 🍕 **Orders · Preparing** and **Orders · Ready**, so an order moves between panels when staff mark it ready.
-- 🚗 **Vehicles · Parking** and **Vehicles · Curbside**, so a car moves between panels as the driver pulls up.
-- 📦 **Matched Orders**, showing ready orders whose drivers are at the curbside.
-- ⚠️ **Delayed Orders**, flagging drivers waiting at the curbside for more than 10 seconds while their orders are not ready.
+- **orders-preparing** and **orders-ready**, so an order moves between tables when staff mark it ready.
+- **vehicles-parking** and **vehicles-curbside**, so a car moves between tables as the driver pulls up.
+- **delivery**, showing ready orders whose drivers are at the curbside.
+- **delay**, flagging drivers waiting at the curbside for more than 10 seconds while their orders are not ready.
 
-Polling one database and looking up rows in the other leaves a blind spot between polls. Drasi watches **both change feeds** instead. A PostgreSQL order change or a MySQL vehicle change updates the same cross-database join immediately. The computation graph calculates that join **once**, then feeds separate delivery and delay queries. The built-in dashboard reaction displays the six panels automatically; there is no dashboard application code to write.
+Polling one database and looking up rows in the other leaves a blind spot between polls. Drasi watches **both change feeds** instead. A PostgreSQL order change or a MySQL vehicle change updates the same cross-database join immediately. Drasi calculates that join **once**, then feeds separate delivery and delay queries. Query results leave Drasi only through **reactions**: an SSE reaction serves the six queries' current rows and changes, and a small generic page in this repository shows them as live tables; there is no dashboard application code to write.
 
 A small **operations console** stands in for the two teams. You click its buttons to make real database changes, and it shows every SQL `UPDATE` and which database received it.
 
@@ -24,14 +24,14 @@ A small **operations console** stands in for the two teams. You click its button
 | ---- | ------------- |
 | **[Step 1: Set Up Your Environment](#setup)** | Build matching local Server/Core and plugins |
 | **[Step 2: Run the Demo](#run)** | Start both databases, Drasi Server, and the operations console |
-| **[Step 3: Open the Dashboard](#dashboard)** | Watch all six panels update live |
+| **[Step 3: Open the Dashboard](#dashboard)** | Watch all six tables update live |
 | **[Step 4: Drive Change](#drive)** | Change orders and vehicles in the browser |
 | **[How It Works](#how)** | Understand CDC, the shared join, query chaining, timers, and durable state |
 
 {{% alert title="Before you begin" color="info" %}}
 - Run commands from `tutorials/curbside-pickup/`.
 - One foreground command runs Server and the operations console. You drive changes in your browser.
-- Default ports: API `8480`, dashboard `3000`, console `3001`, PostgreSQL `5742`, MySQL `3309`.
+- Default ports: API `8480`, dashboard SSE reaction `8481`, dashboard page `3000`, console `3001`, PostgreSQL `5742`, MySQL `3309`.
 - This tutorial uses the existing sibling `drasi-server/` and `drasi-core/` checkouts. It does not download released Drasi binaries or plugins, clone repositories, or switch branches.
 {{% /alert %}}
 
@@ -46,7 +46,7 @@ workspace/
   learning-drasi-server/
 ```
 
-Server must reference `../drasi-core/lib` as a local path dependency. Use the matching ComputationGraph versions already checked out in this workspace. A Server binary alone is insufficient: its **six dynamic plugins** must be rebuilt against the same local Core/SDK.
+Server must reference `../drasi-core/lib` as a local path dependency. Use the matching versions already checked out in this workspace. A Server binary alone is insufficient: its **six dynamic plugins** must be rebuilt against the same local Core/SDK.
 
 ### Option A: Local Dev Container
 
@@ -77,15 +77,15 @@ python scripts/demo.py build
 {{< /tab >}}
 {{< /tabpane >}}
 
-The shared source-build helper builds Server and six plugins: the PostgreSQL and MySQL sources, their bootstrap providers, the dashboard reaction, and `drasi-computation-transformer-query`, which runs the continuous queries. Server loads the query plugin before it creates any query. The helper records provenance and artifact hashes in `.runtime/build.json` and copies the complete build into a private, content-addressed bundle. Startup verifies that bundle; it does not search `PATH`, reuse an old `bin/`, or load the global plugin cache. Rebuild after changing Server or Core.
+The shared source-build helper builds Server and six plugins: the PostgreSQL and MySQL sources, their bootstrap providers, the SSE reaction, and `drasi-transformer-query`, which runs the continuous queries (`drasi.query/indexed`). Server creates a query only when the query plugin is loaded; the RocksDB store that keeps the queries' state is part of Server itself. The helper records provenance and artifact hashes in `.runtime/build.json` and copies the complete build into a private, content-addressed bundle. Startup verifies that bundle; it does not search `PATH`, reuse an old `bin/`, or load the global plugin cache. Rebuild after changing Server or Core.
 
 Build dependencies may need to be fetched the first time. For an already provisioned offline workspace, set `CARGO_NET_OFFLINE=true`. Serialize builds when sharing a Cargo target directory with another tutorial or agent.
 
-To change ports, copy `.env.example` to `.env` and edit it before starting. Each database's `*_PORT` and `*_HOST_PORT` must match. To run another isolated copy, also choose a distinct `COMPOSE_PROJECT_NAME`, a distinct `DRASI_DEMO_DIR`, and five free ports. The provided database identities and demo credentials match the seed SQL; these local demonstration credentials are not a production security configuration.
+To change ports, copy `.env.example` to `.env` and edit it before starting. Each database's `*_PORT` and `*_HOST_PORT` must match. To run another isolated copy, also choose a distinct `COMPOSE_PROJECT_NAME`, a distinct `DRASI_DEMO_DIR`, and six free ports. The provided database identities and demo credentials match the seed SQL; these local demonstration credentials are not a production security configuration.
 
 ## Step 2 of 4: Run the Demo {#run}
 
-The graph and dashboard are defined in [`server-config.yaml`](server-config.yaml). Start the complete demo:
+The instance's graph definition, including the dashboard's SSE reaction, is in [`server-config.yaml`](server-config.yaml). Start the complete demo:
 
 {{< tabpane persist="header" >}}
 {{< tab header="bash / zsh" lang="bash" >}}
@@ -100,12 +100,13 @@ The helper:
 
 1. Verifies the matching local artifact bundle, then starts **owned, labeled** PostgreSQL and MySQL containers. It initializes empty databases with three preparing orders and three parked vehicles. Re-running it **preserves existing database rows** rather than deleting volumes or reseeding.
 2. Starts Drasi Server with plugin auto-install disabled and only the six verified local plugin files. Signature verification is bypassed specifically for these locally built development plugins, not registry downloads.
-3. Starts the operations console and waits for this instance's ComputationGraph, both sources, all seven queries, the dashboard reaction, and both console database connections to be ready.
+3. Starts the operations console and waits for this instance, both sources, all seven queries, the `dashboard` reaction, and both console database connections to be ready.
+4. Serves the dashboard page and prints its address.
 
 Wait for:
 
 ```text
-Curbside Pickup READY: two sources, seven queries, six panels.
+Curbside Pickup READY: two sources, seven queries, six dashboard tables.
 ```
 
 Leave this terminal running. An API listener alone is not proof that the graph or databases are ready.
@@ -113,34 +114,42 @@ Leave this terminal running. An API listener alone is not proof that the graph o
 {{% alert title="Stopping, restarting, and cleanup" color="info" %}}
 Press **Ctrl+C** to stop Server and the console together. The databases and their data remain. Run the same start command to resume from current database contents.
 
-An already-open dashboard reconnects automatically after Server restarts. It replaces every panel with a fresh snapshot, including clearing rows that disappeared while disconnected, then resumes live changes. You do not need to reload the page.
+After Server restarts, click **Reconnect** on an open dashboard (or reload it): it reads every query's snapshot again, then resumes live changes.
 
-Use `bash scripts/cleanup.sh` (or `powershell -File scripts/cleanup.ps1`) after stopping the demo to remove only its owned containers/network while keeping volumes. Add `--volumes` only when you explicitly want to delete this run's database data; it also deletes the saved query state in `.runtime/data/`, which records positions in those databases. Cleanup never kills other Server processes and refuses resources with a different ownership label.
+Use `bash scripts/cleanup.sh` (or `powershell -File scripts/cleanup.ps1`) after stopping the demo to remove only its owned containers/network while keeping volumes. Add `--volumes` only when you explicitly want to delete this run's database data; it also deletes the saved state in `.runtime/data/`, which records positions in those databases. Cleanup never kills other Server processes and refuses resources with a different ownership label.
 {{% /alert %}}
 
 ### What startup restores
 
-On the first start, each source loads the current table rows (bootstrap) and then streams live changes. Query chaining propagates those rows through the shared join and the two decisions. A newly opened dashboard obtains current query snapshots and receives subsequent changes.
+On the first start, each query reads the current table rows through its source's paired bootstrap provider (bootstrap), and each source then streams live changes. Query chaining propagates those rows through the shared join and the two decisions. A newly opened dashboard reads the queries' current rows and then receives subsequent changes.
 
-The configuration sets `persistIndex: true`, so every query also stores its indexes, results and pending timers on disk under `.runtime/data/`. On a restart the queries resume from their saved positions in the PostgreSQL replication slot and the MySQL binary log instead of loading every row again. A driver who was already waiting keeps the original `waitingSinceTimestamp`, and a 10-second wait that ended while Server was stopped is reported as soon as Server is back. You will try this at the end of [Step 4](#drive).
+The definition gives every query the `durable` store (`defaults.storage`), so each query keeps its indexes, results and pending timers on disk under `.runtime/data/`; the sources keep their positions in the PostgreSQL replication slot and the MySQL binary log in the same store. On a restart the queries resume from their saved positions instead of loading every row again. You will try this at the end of [Step 4](#drive).
 
-The dashboard and the database volumes are not an event history: the dashboard shows current results, and the reaction does not replay the changes that happened while it was stopped.
+The dashboard and the database volumes are not an event history: the dashboard shows current results, and the SSE reaction does not replay the changes that happened while it was stopped.
 
 ## Step 3 of 4: Open the Dashboard {#dashboard}
 
-After the readiness message, open:
+After the readiness message, open the dashboard address the helper printed:
 
 ```text
-http://localhost:3000
+http://127.0.0.1:3000/?sse=http%3A%2F%2F127.0.0.1%3A8481&outputs=orders-preparing%2C...
 ```
 
-Open the seeded **Curbside Pickup** dashboard. The six Markdown panels are arranged in two rows: the four orders/vehicles lists above, with matched and delayed orders below. The dev container forwards the dashboard port automatically.
+The page reads the `dashboard` SSE reaction (port `8481`), which serves each of
+the six queries: `GET /snapshot/<query>` returns a query's current rows, and
+`GET /events` streams every later change. The reaction allows the page's origin
+through its `corsAllowedOrigins` setting. The dev container forwards both ports.
 
-On a **fresh database**, all three orders are in **Orders · Preparing** and all three vehicles are in **Vehicles · Parking**. **Orders · Ready**, **Vehicles · Curbside**, **Matched Orders**, and **Delayed Orders** start empty. On restart, panels reflect the preserved database state instead.
+You see one live table per query, headed with its name and row count. On a
+**fresh database**, all three orders are in **orders-preparing** and all three
+vehicles are in **vehicles-parking**. **orders-ready**, **vehicles-curbside**,
+**delivery**, and **delay** start empty. On restart, the tables reflect the
+preserved database state instead.
 
-<img src="images/dashboard.png" width="900" alt="The Curbside Pickup dashboard with six Markdown panels: orders preparing, orders ready, vehicles parking, vehicles curbside, matched orders, and delayed orders">
-
-Every panel updates without a browser refresh. A row leaving one filtered query disappears from its panel and appears in the other.
+Every table updates without a browser refresh: the page applies each change to
+the row with the same `identity`. A row leaving one filtered query disappears
+from its table and appears in the other. **Changes** lists the latest changes
+the page applied.
 
 ## Step 4 of 4: Drive Change {#drive}
 
@@ -162,19 +171,19 @@ Mark the order with plate **A1234** (Sophia Carter, order 1) **ready**. The cons
 [PostgreSQL] UPDATE orders SET status='ready' WHERE id=1;
 ```
 
-Order A1234 leaves **Orders · Preparing** and appears in **Orders · Ready**. Now move vehicle **A1234** to **Curbside**:
+Order 1 leaves **orders-preparing** and appears in **orders-ready**. Now move vehicle **A1234** to **Curbside**:
 
 ```text
 [MySQL] UPDATE vehicles SET location='Curbside' WHERE plate='A1234';
 ```
 
-The vehicle moves from **Vehicles · Parking** to **Vehicles · Curbside**, and **Matched Orders** gains order 1 with its driver and blue Toyota Camry. The PostgreSQL and MySQL changes both flow through the same pickup join, then the delivery decision.
+The vehicle moves from **vehicles-parking** to **vehicles-curbside**, and **delivery** gains order 1 with its driver and blue Toyota Camry. The PostgreSQL and MySQL changes both flow through the same pickup join, then the delivery decision.
 
 Move the vehicle back to **Parking**. It returns to that list, and the matched order disappears. Try the opposite order of actions too: first return the order to **preparing**, bring A1234 to the curb, then mark its order ready. A change from either database can complete the match.
 
 ### Trigger a delay
 
-Move **B5678** (Mason Rivera's vehicle) to **Curbside**, but leave order B5678 **preparing**. The vehicle changes panels immediately. **Delayed Orders** stays empty initially, then shows order 2 after the condition has held for about **10 seconds**, without another database write.
+Move **B5678** (Mason Rivera's vehicle) to **Curbside**, but leave order 2 **preparing**. The vehicle changes tables immediately. **delay** stays empty initially, then shows order 2 after the condition has held for about **10 seconds**, without another database write.
 
 `drasi.trueFor` schedules a future re-evaluation; no polling query is needed to discover the delay. Mark the order ready: its delayed entry disappears and a matched entry appears. Move the vehicle back to Parking to clear the match.
 
@@ -193,11 +202,13 @@ powershell -ExecutionPolicy Bypass -File scripts/reset.ps1
 {{< /tab >}}
 {{< /tabpane >}}
 
-Preparing and Parking list all three rows again. The other four panels clear. Reset makes ordinary SQL changes, so you see the dashboard react without restarting it.
+orders-preparing and vehicles-parking list all three rows again. The other four tables clear. Reset makes ordinary SQL changes, so you see the dashboard react without restarting it.
 
 ### Restart while a driver waits
 
-Starting from the reset state, move vehicle **C9876** to **Curbside** and, within a few seconds, stop the demo with **Ctrl+C** in its terminal. Wait at least 10 more seconds, then start it again:
+Starting from the reset state, move vehicle **C9876** to **Curbside** and stop
+the demo with **Ctrl+C** in its terminal. Wait at least 10 seconds, then start
+it again:
 
 {{< tabpane persist="header" >}}
 {{< tab header="bash / zsh" lang="bash" >}}
@@ -208,13 +219,19 @@ powershell -ExecutionPolicy Bypass -File scripts/start-demo.ps1
 {{< /tab >}}
 {{< /tabpane >}}
 
-As soon as the demo is READY, **Delayed Orders** shows order 3 for Ava Mitchell. Its waiting time starts when you moved the vehicle, not when Server restarted: the `delay` query saved the pending 10-second check with its indexes, and fired it on restart because its deadline had passed. Terminal output during this start shows the queries resuming (`resuming from sequence ...`) rather than loading the tables again.
+Open the new dashboard address (or click **Reconnect**). The queries restored
+their saved state instead of loading the tables again: **vehicles-curbside**
+still has C9876, and **delay** shows order 3 for Ava Mitchell once the vehicle
+has been at the curb for 10 seconds as far as Drasi has observed it. A change
+made just before you stopped Server is delivered when it starts again, so the
+10 seconds can count from the restart. `waitingSinceTimestamp` shows when Drasi
+observed the vehicle's change.
 
 ## How It Works {#how}
 
-### Two sources in one computation graph
+### Two sources in one graph
 
-`retail-ops` reads PostgreSQL logical replication; `physical-ops` reads MySQL's binary log. PostgreSQL enables logical replication and publishes `orders`. MySQL enables ROW-based binlogs, full row images/metadata, and GTID mode, and grants the demo user replication privileges. Their bootstrap providers load existing rows.
+`retail-ops` (`drasi.postgres/changes`) reads PostgreSQL logical replication; `physical-ops` (`drasi.mysql/transactions`) reads MySQL's binary log and publishes each MySQL transaction whole. PostgreSQL enables logical replication and publishes `orders`. MySQL enables ROW-based binlogs, full row images/metadata, and GTID mode, and grants the demo user the replication privileges, plus `RELOAD` for consistent snapshots. Each source has a paired bootstrap provider (`drasi.postgres/coordinated-changes-bootstrap`, `drasi.mysql/coordinated-bootstrap`) that gives each query a consistent snapshot of the existing rows, read with the source's own settings.
 
 Each `orders` row becomes an `orders` node; each `vehicles` row becomes a `vehicles` node. Both sources are components in the **same graph** as the queries and the dashboard reaction. Every source and query publishes the same kind of graph changes, so a query can consume another query's output just as it consumes source nodes.
 
@@ -223,41 +240,35 @@ Each `orders` row becomes an `orders` node; each `vehicles` row becomes a `vehic
 `pickup-state` connects the two sources by plate using a synthetic relationship. There is no cross-database foreign key:
 
 ```yaml
-- id: pickup-state
-  autoStart: true
-  queryLanguage: Cypher
-  inputs:
-    - component: retail-ops
-      nodes: [orders]
-    - component: physical-ops
-      nodes: [vehicles]
-  result:
-    label: Pickup
-  joins:
-    - id: PICKUP_BY
-      keys:
-        - label: orders
-          property: plate
-        - label: vehicles
-          property: plate
-  query: |
-    MATCH (o:orders)-[:PICKUP_BY]->(v:vehicles)
-    RETURN o.id AS orderId, o.status AS orderStatus,
-           o.customer_name AS customerName,
-           v.location AS vehicleLocation,
-           drasi.changeDateTime(v) AS waitingSinceTimestamp
+pickup-state:
+  kind: drasi.query/indexed
+  inputs: [physical-ops, retail-ops]
+  config:
+    joins:
+      - id: PICKUP_BY
+        keys:
+          - {label: vehicles, property: plate}
+          - {label: orders, property: plate}
+    query: |
+      MATCH (o:orders)-[:PICKUP_BY]->(v:vehicles)
+      RETURN o.id AS orderId, o.status AS orderStatus,
+             o.customer_name AS customerName,
+             v.location AS vehicleLocation,
+             drasi.changeDateTime(v) AS waitingSinceTimestamp
+    result:
+      label: Pickup
 ```
 
-This abbreviated projection shows the key idea; the runnable configuration also carries the driver, vehicle description, and delivery timestamp needed by the panels. The explicit `result.label: Pickup` defines the label downstream queries match. Result identity comes from the graph; the order ID remains a display field.
+This abbreviated projection shows the key idea; the runnable configuration also carries the driver, vehicle description, and delivery timestamp needed by the tables. The explicit `result.label: Pickup` defines the label downstream queries match. Result identity comes from the graph; the order ID remains a display field.
 
 `delivery` and `delay` both declare:
 
 ```yaml
-inputs:
-  - component: pickup-state
+inputs: [pickup-state]
 ```
 
-The downstream `MATCH (p:Pickup)` selects the label. Do not add `nodes` to an input that names another query: `nodes` selects labels from a source, and Server rejects it on a query input (the query fails with `native input label selection belongs in the graph, not Source-plugin subscription settings`).
+The downstream `MATCH (p:Pickup)` selects the label; an input names only the
+component it reads.
 
 Delivery matches `Pickup` nodes whose `orderStatus = 'ready'` and `vehicleLocation = 'Curbside'`. Delay uses:
 
@@ -273,7 +284,7 @@ RETURN p.orderId AS orderId,
 
 Both conditions are inside `trueFor`, so a ready order or a departing vehicle cancels the pending wait. The shared join carries the original vehicle observation timestamp as a property rather than asking for the downstream query node's change time.
 
-The four list queries read their respective source tables directly. In total there are **seven queries**, but only **six visible panels**: one reusable join plus the six panel results. The shared join means the cross-database match is calculated once instead of once for each decision.
+The four list queries read their respective source tables directly. In total there are **seven queries**, but only **six dashboard tables**: one reusable join plus the six displayed results. The shared join means the cross-database match is calculated once instead of once for each decision.
 
 Print the graph to see this:
 
@@ -282,43 +293,46 @@ python3 scripts/demo.py graph
 ```
 
 ```text
-Graph curbside-pickup-server (Running)
+Graph curbside-pickup-server (revision 1)
 
 Components:
-  physical-ops        Source     Running
-  retail-ops          Source     Running
-  orders-preparing    Query      Running
-  orders-ready        Query      Running
-  pickup-state        Query      Running
-  vehicles-curbside   Query      Running
-  vehicles-parking    Query      Running
-  delay               Query      Running
-  delivery            Query      Running
-  curbside-dashboard  Reaction   Running
-  (20 internal helper components hidden)
+  physical-ops-bootstrap  bootstrap provider  -
+  retail-ops-bootstrap    bootstrap provider  -
+  physical-ops            source              Running
+  retail-ops              source              Running
+  orders-preparing        query               Running
+  orders-ready            query               Running
+  pickup-state            query               Running
+  vehicles-curbside       query               Running
+  vehicles-parking        query               Running
+  delay                   query               Running
+  delivery                query               Running
+  dashboard               reaction            Running
 
 Connections:
+  physical-ops-bootstrap -> physical-ops  (bootstrap)
+  retail-ops-bootstrap -> retail-ops  (bootstrap)
   physical-ops -> pickup-state
   physical-ops -> vehicles-curbside
   physical-ops -> vehicles-parking
   retail-ops -> orders-preparing
   retail-ops -> orders-ready
   retail-ops -> pickup-state
-  orders-preparing -> curbside-dashboard
-  orders-ready -> curbside-dashboard
-  pickup-state -> delay  (data + bootstrap)
-  pickup-state -> delivery  (data + bootstrap)
-  vehicles-curbside -> curbside-dashboard
-  vehicles-parking -> curbside-dashboard
-  delay -> curbside-dashboard
-  delivery -> curbside-dashboard
+  orders-preparing -> dashboard
+  orders-ready -> dashboard
+  pickup-state -> delay
+  pickup-state -> delivery
+  vehicles-curbside -> dashboard
+  vehicles-parking -> dashboard
+  delay -> dashboard
+  delivery -> dashboard
 ```
 
-`pickup-state` has two inputs, one from each database, and feeds both decisions. Each of those connections has a **bootstrap** part, which gave `delay` and `delivery` the current join results when they started, and a **data** part for later changes. `pickup-state` has no connection to the dashboard because no panel shows it. The helper reads Server's graph inspection API, `GET /api/v1/instances/curbside-pickup-server/computation`, which also reports why a component failed or what it is waiting for.
+`pickup-state` has two inputs, one from each database, and feeds both decisions. Each of those connections carried the current join results to `delay` and `delivery` when they started, and carries every later change. `pickup-state` has no connection to the dashboard because no table shows it. The helper reads the instance's definition (`GET /api/v1/instances/curbside-pickup-server/definition`) for the connections and its runtime (`GET .../runtime`) for each component's status.
 
 ### Dashboard and operations console
 
-The ordinary **dashboard reaction** remains query-aware: its `queries` list names the six panel queries, not `pickup-state`. Each widget names a query and renders its current rows using a Handlebars template. The matching local dashboard plugin sends an authoritative snapshot and subsequent live changes over the same WebSocket, using exact revision boundaries so overlapping changes cannot overwrite newer rows. Reconnecting replaces stale panel state rather than accumulating on top of it. No custom SSE client or producer-specific sink is needed.
+The `dashboard` reaction (`drasi.network/sse-reaction`) reads the six displayed queries, not `pickup-state`. Each frame on its event stream names the query (`output.alias`), its position (`sequence`), and its changes, each with an `operation` (`ADD`, `REPLACE`, `PATCH` or `DELETE`), the row's `identity`, and its `before` and `after` rows. The page (`scripts/viewer/`) opens the stream first, reads each query's snapshot, applies only the frames after the position the snapshot was read at, and keeps the rows by identity. Reconnecting reads every snapshot again rather than accumulating on top of old rows.
 
 The operations console is separate from Drasi. Its Express server runs real, parameterized SQL updates. It polls its own `/api/state` to reflect the two operational tables, but **the Drasi dashboard does not poll those databases**: its updates are CDC-driven. This distinction lets you inspect and change the source systems while observing a genuinely continuous dashboard.
 
@@ -326,4 +340,4 @@ The complete executable configuration is [`server-config.yaml`](server-config.ya
 
 ### Check the running demo
 
-`python3 scripts/demo.py check` verifies this instance's runtime identity and the required running components. `python3 scripts/verify_demo.py --allow-reset` additionally exercises the documented database changes, panel snapshots, timer threshold, cancellation, deletion, and reinsertion against an **isolated disposable run**. It changes and resets demo rows; do not run it against data you want to keep unchanged. Browser checks should also confirm the actual rendered panels update without refreshing.
+`python3 scripts/demo.py check` verifies this instance and the required running components. `python3 scripts/verify_demo.py --allow-reset` additionally exercises the documented database changes, reading the `dashboard` reaction's snapshots (and `pickup-state` through a temporary SSE reaction), the timer threshold, cancellation, deletion, and reinsertion against an **isolated disposable run**. It changes and resets demo rows; do not run it against data you want to keep unchanged. Browser checks should also confirm the actual rendered tables update without refreshing.

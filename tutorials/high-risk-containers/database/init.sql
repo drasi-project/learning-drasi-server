@@ -61,11 +61,13 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO drasi_user;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO drasi_user;
 GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO drasi_user;
 
--- Create the publication for logical replication.
+-- Create the publication for logical replication. The PostgreSQL Source
+-- refuses a publication that publishes TRUNCATE.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'drasi_high_risk_containers_pub') THEN
-        CREATE PUBLICATION drasi_high_risk_containers_pub FOR TABLE "RiskyImage";
+        CREATE PUBLICATION drasi_high_risk_containers_pub FOR TABLE "RiskyImage"
+            WITH (publish = 'insert, update, delete');
     END IF;
 END
 $$;
@@ -73,8 +75,8 @@ $$;
 -- Seed the initial set of high risk images. These match the running Pods:
 --   my-app:0.1   -> Security Risk    (my-app-1 runs this image, so it is flagged)
 --   redis:6.2.3  -> Compliance Issue (no Pod runs it yet, so it stays dormant)
--- Initial seeding happens before the replication slot is created. The runner
--- executes this script only for an empty database, never on ordinary restarts.
+-- The runner executes this script only for an empty database, never on
+-- ordinary restarts.
 INSERT INTO "RiskyImage" ("Id", "Image", "Reason", "Mitigation")
 SELECT * FROM (VALUES
     (1, 'ghcr.io/drasi-project/my-app:0.1', 'Security Risk', 'Update to latest version'),
@@ -82,16 +84,8 @@ SELECT * FROM (VALUES
 ) AS d("Id", "Image", "Reason", "Mitigation")
 WHERE NOT EXISTS (SELECT 1 FROM "RiskyImage");
 
--- Create the replication slot after seeding; bootstrap retrieves existing rows.
--- These ordinary adapters do not provide a durable query checkpoint or a
--- coordinated exported PostgreSQL snapshot/WAL handoff.
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = 'drasi_high_risk_containers_slot') THEN
-        PERFORM pg_create_logical_replication_slot('drasi_high_risk_containers_slot', 'pgoutput');
-    END IF;
-END
-$$;
+-- The PostgreSQL Source creates and owns its replication slot; its bootstrap
+-- provider reads the existing rows.
 
 -- Summary.
 SET client_min_messages = NOTICE;
@@ -100,6 +94,5 @@ BEGIN
     RAISE NOTICE 'High Risk Containers database initialized successfully!';
     RAISE NOTICE 'Table: RiskyImage';
     RAISE NOTICE 'Publication: drasi_high_risk_containers_pub';
-    RAISE NOTICE 'Replication slot: drasi_high_risk_containers_slot';
 END
 $$;

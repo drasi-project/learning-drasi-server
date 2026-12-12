@@ -26,13 +26,13 @@ import local_build
 
 INSTANCE = "high-risk-containers-server"
 PLUGINS = (
-    "drasi-computation-transformer-query",
-    "drasi-source-postgres", "drasi-bootstrap-postgres",
-    "drasi-source-kubernetes", "drasi-bootstrap-kubernetes",
-    "drasi-reaction-dashboard", "drasi-reaction-http",
+    "drasi-transformer-query",
+    "drasi-source-postgres", "drasi-bootstrap-postgres", "drasi-source-http",
+    "drasi-reaction-sse", "drasi-reaction-http",
 )
 LABEL = "io.drasi.high-risk-containers.owner"
-QUERIES = {"pod-containers", "high-risk-containers"}
+QUERIES = ("pod-containers", "high-risk-containers")
+COMPONENTS = {"devops", "k8s", *QUERIES, "dashboard"}
 
 
 def environment():
@@ -47,8 +47,8 @@ def environment():
                 raise ValueError(f"{path}:{number}: expected NAME=value")
             os.environ.setdefault(name, value.strip().strip("'\""))
     os.environ.setdefault("SERVER_HOST", "127.0.0.1")
-    os.environ.setdefault("DASHBOARD_HOST", "127.0.0.1")
     os.environ.setdefault("POSTGRES_HOST", "127.0.0.1")
+    os.environ.setdefault("POSTGRES_PASSWORD", "drasi_password")
     if os.environ["POSTGRES_HOST"] not in ("127.0.0.1", "localhost"):
         raise ValueError("This owned demo requires a loopback POSTGRES_HOST")
     os.environ.setdefault("POSTGRES_PORT", os.environ.get("POSTGRES_HOST_PORT", "5732"))
@@ -59,6 +59,10 @@ def environment():
                            ("POSTGRES_USER", "drasi_user"), ("POSTGRES_PASSWORD", "drasi_password")):
         if os.environ.get(name, expected) != expected:
             raise ValueError(f"This isolated seed database requires {name}={expected}")
+
+
+PORTS = (("POSTGRES_PORT", "5732"), ("K3D_API_PORT", "6550"), ("SERVER_PORT", "8380"),
+         ("DASHBOARD_PORT", "3000"), ("DASHBOARD_SSE_PORT", "8381"), ("K8S_SOURCE_PORT", "8382"))
 
 
 def state():
@@ -90,11 +94,11 @@ def ownership(create=False):
             raise ValueError("DRASI_RUN_ID must be a 3-41 character DNS label, starting with a letter")
         ports = {
             key: int(os.environ.get(key, default))
-            for key, default in (("POSTGRES_PORT", "5732"), ("K3D_API_PORT", "6550"),
-                                 ("SERVER_PORT", "8380"), ("DASHBOARD_PORT", "3000"))
+            for key, default in PORTS
         }
-        if len(set(ports.values())) != 4 or any(not 1024 <= p <= 65535 for p in ports.values()):
-            raise ValueError("The four tutorial ports must be distinct and between 1024 and 65535")
+        if len(set(ports.values())) != len(PORTS) or any(
+                not 1024 <= p <= 65535 for p in ports.values()):
+            raise ValueError("The tutorial ports must be distinct and between 1024 and 65535")
         state().mkdir(parents=True, exist_ok=True)
         record = {"run": identifier, "path": str(state()), "tutorial": str(TUTORIAL),
                   "engine": engine(), "ports": ports}
@@ -112,6 +116,8 @@ def ownership(create=False):
             raise RuntimeError(f"{key} differs from the owned run; use its original ports")
         os.environ[key] = str(value)
     os.environ["POSTGRES_HOST_PORT"] = os.environ["POSTGRES_PORT"]
+    # The dashboard SSE reaction allows the dashboard page's origin.
+    os.environ["DASHBOARD_ORIGIN"] = f"http://127.0.0.1:{record['ports']['DASHBOARD_PORT']}"
     return record
 
 
@@ -162,7 +168,7 @@ def database():
              "-p", f"127.0.0.1:{record['ports']['POSTGRES_PORT']}:5432",
              "-e", "POSTGRES_DB=high_risk_containers", "-e", "POSTGRES_USER=postgres",
              "-e", "POSTGRES_PASSWORD=postgres_admin", "-v", f"{volume}:/var/lib/postgresql/data",
-             "docker.io/library/postgres:14-alpine", "postgres", "-c", "wal_level=logical",
+             "docker.io/library/postgres:16-alpine", "postgres", "-c", "wal_level=logical",
              "-c", "max_replication_slots=10", "-c", "max_wal_senders=10"])
     elif not container["State"]["Running"]:
         run([engine(), "start", name])
@@ -187,6 +193,8 @@ def database():
 
 def kube_environment():
     result = dict(os.environ, KUBECONFIG=str(state() / "kubeconfig.yaml"))
+    # k3d reads LOG_LEVEL too; Server's log level must not change k3d's output.
+    result.pop("LOG_LEVEL", None)
     if engine() == "podman" and not result.get("DOCKER_HOST"):
         raise RuntimeError(
             "k3d needs the running rootful Podman API socket. Set DOCKER_HOST to its unix:// "
@@ -364,58 +372,38 @@ def api(path):
     return result["data"]
 
 
-COMPONENT_IDS = {
-    "devops": "28df43fc-8635-46b0-8e0c-251857bd0567",
-    "k8s": "cea0f028-8811-42a6-8b67-88e20a7b9a78",
-    "pod-containers": "e670943a-e9b5-45d4-9b88-c55ac28ce994",
-    "high-risk-containers": "445f4635-64b3-48c4-9218-18c85c58b6f9",
-    "high-risk-containers-dashboard": "9eb5ad98-218d-4e02-8c2b-1e7e1bfc12ce",
-}
-
-
-def component_id(name):
-    try:
-        return COMPONENT_IDS[name]
-    except KeyError as error:
-        raise ValueError(f"Unknown configured component name: {name}") from error
-
-
 def check():
-    proof = api("runtime")
-    if proof != {"instanceId": INSTANCE, "runtime": "computationGraph", "running": True}:
-        raise RuntimeError(f"Wrong runtime identity/state: {proof}")
-    for kind, expected in (("sources", {"k8s", "devops"}), ("queries", QUERIES),
-                           ("reactions", {"high-risk-containers-dashboard"})):
-        items = api(kind)
-        actual = {(item["id"], item["name"]) for item in items}
-        required = {(component_id(name), name) for name in expected}
-        if not required <= actual or any(item["status"].lower() != "running" for item in items):
-            raise RuntimeError(f"{kind} not ready: {items}")
-    inspection = api("computation")
-    if inspection["graph"]["driverFailed"]:
-        raise RuntimeError(f"Computation driver failed: {inspection['graph']}")
-    for component in inspection["components"]:
-        if component.get("failurePhase") or component.get("waitingFor"):
-            raise RuntimeError(f"Graph component is failed or waiting: {component}")
-    dashboards = get_json(
-        f"http://127.0.0.1:{ownership()['ports']['DASHBOARD_PORT']}/api/dashboards")
-    if not any(item["id"] == "high-risk-containers" for item in dashboards):
-        raise RuntimeError("Predefined dashboard is not available")
-    return {"runtime": proof, "computation": inspection}
+    runtime = api("runtime")
+    if runtime.get("instanceId") != INSTANCE or runtime.get("running") is not True:
+        raise RuntimeError(f"Wrong instance or not running: {runtime}")
+    statuses = {item["name"]: item["status"] for item in runtime["components"]
+                if not item.get("owner")}
+    missing = COMPONENTS - set(statuses)
+    waiting = {name: status for name, status in statuses.items() if status != "Running"}
+    if missing or waiting:
+        raise RuntimeError(f"Missing components {sorted(missing)}; not running: {waiting}")
+    return {"instanceId": INSTANCE, "revision": runtime["revision"], "components": statuses}
 
 
-def config():
-    text = Path(os.environ.get("CONFIG_FILE", TUTORIAL / "server-config.yaml")).read_text()
-    for old, new in (("kubeconfigPath: bin/kubeconfig.yaml",
-                      "kubeconfigPath: " + json.dumps(str(state() / "kubeconfig.yaml"))),
-                     ("          - default\n", "          - " + ownership()["run"] + "\n")):
-        if text.count(old) != 1:
-            raise RuntimeError(f"Expected exactly one configuration placeholder: {old!r}")
-        text = text.replace(old, new)
-    target = state() / "server-config.yaml"
-    target.write_text(text)
-    target.chmod(0o600)
-    return target
+def relay():
+    """Starts the relay that sends the namespace's Pods to the `k8s` HTTP source."""
+    record = ownership()
+    push = (f"http://127.0.0.1:{record['ports']['SERVER_PORT']}/api/v1/instances/"
+            f"{INSTANCE}/sources/k8s/push")
+    return subprocess.Popen([
+        sys.executable, str(TUTORIAL.parents[1] / "scripts/k8s_relay.py"),
+        "--resource", "pods", "--push-url", push, "--",
+        "kubectl", "--kubeconfig", str(state() / "kubeconfig.yaml"),
+        "--context", "k3d-" + record["run"], "--namespace", record["run"]])
+
+
+def dashboard():
+    """Serve the live dashboard page, which reads the `dashboard` SSE reaction."""
+    import live_viewer
+    record = ownership()
+    live_viewer.serve(record["ports"]["DASHBOARD_PORT"],
+                      f"http://127.0.0.1:{record['ports']['DASHBOARD_SSE_PORT']}",
+                      ["high-risk-containers"], "High Risk Containers")
 
 
 def start():
@@ -424,14 +412,16 @@ def start():
     verify_namespace()
     if not inspect_owned("container", record["run"] + "-postgres"):
         raise RuntimeError("Owned database is missing")
-    configuration = config()
+    configuration = Path(os.environ.get("CONFIG_FILE", TUTORIAL / "server-config.yaml")).resolve()
     lock = state() / "server.lock"
     process = None
+    watcher = None
     old_term = signal.getsignal(signal.SIGTERM)
     with lock.open("x") as stream:
         stream.write(str(os.getpid()))
     try:
-        free_ports(record["ports"]["SERVER_PORT"], record["ports"]["DASHBOARD_PORT"])
+        free_ports(record["ports"]["SERVER_PORT"], record["ports"]["DASHBOARD_SSE_PORT"],
+                   record["ports"]["K8S_SOURCE_PORT"])
         process = subprocess.Popen(
             [str(binary), "--config", str(configuration), "--plugins-dir", str(plugins),
              "--skip-verification"], cwd=state(), env=dict(os.environ, DRASI_PLUGINS_DIR=str(plugins)))
@@ -448,13 +438,23 @@ def start():
                     raise RuntimeError(f"Readiness timed out: {error}") from error
                 time.sleep(0.5)
         (state() / "runtime.json").write_text(json.dumps(proof, indent=2) + "\n")
-        print(f"\nHigh Risk Containers READY: both sources, both queries and all reactions are running."
-              f"\nDashboard: http://localhost:{record['ports']['DASHBOARD_PORT']}"
-              "\nCtrl+C stops Server only; PostgreSQL and Kubernetes are preserved.", flush=True)
-        if process.wait():
+        watcher = relay()
+        print(f"\nHigh Risk Containers READY: both sources, both queries and the dashboard reaction"
+              " are running; the relay is sending the namespace's Pods."
+              "\nDashboard: python3 scripts/demo.py dashboard (in another terminal)"
+              "\nCtrl+C stops Server and the relay; PostgreSQL and Kubernetes are preserved.",
+              flush=True)
+        while process.poll() is None and watcher.poll() is None:
+            time.sleep(0.5)
+        if watcher.poll() is not None:
+            raise RuntimeError(f"The Pod relay exited with status {watcher.returncode}")
+        if process.returncode:
             raise RuntimeError(f"Server exited with status {process.returncode}")
     finally:
         signal.signal(signal.SIGTERM, old_term)
+        if watcher is not None and watcher.poll() is None:
+            watcher.terminate()
+            watcher.wait(timeout=10)
         try:
             if process is not None and process.poll() is None:
                 process.send_signal(signal.SIGINT)
@@ -491,7 +491,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     for name in ("build", "verify-build", "database", "cluster", "start", "start-demo", "check", "inspect",
-                 "graph", "kubectl"):
+                 "graph", "dashboard", "kubectl"):
         command = actions.add_parser(name)
         if name == "kubectl":
             command.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -538,10 +538,12 @@ def main():
             verify_namespace()
             kubectl(*args.arguments)
         elif args.action in ("check", "inspect"):
-            print(json.dumps(check() if args.action == "check" else api("computation"), indent=2))
+            print(json.dumps(check() if args.action == "check" else api("definition"), indent=2))
         elif args.action == "graph":
             import graph_view
-            print(graph_view.render(api("computation"), INSTANCE))
+            print(graph_view.render(api("definition"), api("runtime"), INSTANCE))
+        elif args.action == "dashboard":
+            dashboard()
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError,

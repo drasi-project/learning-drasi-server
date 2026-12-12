@@ -56,11 +56,13 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO drasi_user;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO drasi_user;
 GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO drasi_user;
 
--- Create publication for logical replication and ensure Message table is included
+-- Create publication for logical replication and ensure Message table is included.
+-- The PostgreSQL Source refuses a publication that publishes TRUNCATE.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'drasi_pub') THEN
-        CREATE PUBLICATION drasi_pub FOR TABLE "Message";
+        CREATE PUBLICATION drasi_pub FOR TABLE "Message"
+            WITH (publish = 'insert, update, delete');
     ELSIF NOT EXISTS (
         SELECT 1 FROM pg_publication_tables
         WHERE pubname = 'drasi_pub' AND tablename = 'Message'
@@ -70,9 +72,8 @@ BEGIN
 END
 $$;
 
--- Insert initial sample data (only if table is empty)
--- This must happen BEFORE the replication slot is created so that
--- existing data is loaded via bootstrap, not replayed as change events.
+-- Insert initial sample data (only if table is empty). The PostgreSQL Source
+-- reads these rows through its bootstrap provider, then follows later changes.
 INSERT INTO "Message" ("From", "Message")
 SELECT * FROM (VALUES
     ('Buzz Lightyear', 'To infinity and beyond!'),
@@ -82,8 +83,8 @@ SELECT * FROM (VALUES
 ) AS data("From", "Message")
 WHERE NOT EXISTS (SELECT 1 FROM "Message");
 
--- scripts/demo.py creates drasi_slot in a separate session after this schema
--- and seed data have committed. Setup never drops a slot or reseeds existing data.
+-- The PostgreSQL Source creates and owns its replication slot. Setup never
+-- reseeds existing data.
 
 -- Show the summary
 SET client_min_messages = NOTICE;
@@ -92,6 +93,5 @@ BEGIN
     RAISE NOTICE 'Getting Started database initialized successfully!';
     RAISE NOTICE 'Tables: Message';
     RAISE NOTICE 'Publication: drasi_pub';
-    RAISE NOTICE 'Next: create drasi_slot in a separate session';
 END
 $$;

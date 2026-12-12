@@ -14,60 +14,68 @@ import exercise
 
 
 class TutorialContractTests(unittest.TestCase):
-    def test_source_settings_parse_generator_exports(self):
-        output = "export DRASI_PG_A_HOST='127.0.0.1'\nexport DRASI_PG_A_PASSWORD='it'\\''s'\n" \
-            "export DRASI_HTTP_B_SETTINGS='{\"url\": \"http://x\"}'\n"
-        self.assertEqual(demo.source_settings(output), {
-            "DRASI_PG_A_HOST": "127.0.0.1", "DRASI_PG_A_PASSWORD": "it's",
-            "DRASI_HTTP_B_SETTINGS": '{"url": "http://x"}'})
-        with self.assertRaisesRegex(RuntimeError, "Unexpected"):
-            demo.source_settings("DRASI_PG_A_HOST=x")
-
-    def test_runtime_requires_exact_instance_graph_and_running(self):
-        body = {"success": True, "data": {
-            "instanceId": "trading-server", "runtime": "computationGraph", "running": True,
-        }}
+    def test_runtime_requires_exact_instance_and_running(self):
+        body = {"success": True, "data": {"instanceId": "trading-server", "running": True}}
         self.assertTrue(demo.runtime_ready(body))
-        for key, value in [("instanceId", "another-instance"), ("runtime", "legacy"), ("running", False)]:
+        for key, value in [("instanceId", "another-instance"), ("running", False)]:
             wrong = copy.deepcopy(body)
             wrong["data"][key] = value
             self.assertFalse(demo.runtime_ready(wrong))
         self.assertFalse(demo.runtime_ready({**body, "success": False}))
 
-    def test_uses_existing_source_application_and_matching_query_plugin(self):
-        self.assertTrue((demo.EXAMPLE / "server/trading-native-recipe.json").is_file())
+    def test_uses_existing_source_application_and_matching_plugins(self):
+        self.assertTrue((demo.EXAMPLE / "server/trading-sources-only.yaml").is_file())
+        self.assertTrue((demo.APP / "scripts/qualify-setup.ts").is_file())
         self.assertEqual(demo.EXAMPLE, demo.LEARNING.parent / "drasi-server/examples/trading")
         self.assertEqual(set(demo.PLUGINS), {
-            "drasi-computation-transformer-query",
-            "drasi-computation-source-postgres", "drasi-computation-bootstrap-postgres",
-            "drasi-computation-source-http", "drasi-computation-bootstrap-http",
+            "drasi-transformer-query",
+            "drasi-source-postgres", "drasi-bootstrap-postgres",
+            "drasi-source-http", "drasi-bootstrap-http",
             "drasi-reaction-sse",
         })
         self.assertEqual(len(demo.PLUGINS), len(set(demo.PLUGINS)))
 
+    def test_server_config_binds_loopback_on_the_run_port(self):
+        text = demo.server_config(55100)
+        self.assertRegex(text, r"(?m)^host: 127\.0\.0\.1$")
+        self.assertRegex(text, r"(?m)^port: 55100$")
+        self.assertRegex(text, r"(?m)^persistConfig: false$")
+        self.assertNotRegex(text, r"(?m)^host: 0\.0\.0\.0$")
+
+    def test_trading_ready_needs_every_query_and_the_reaction_running(self):
+        names = {*demo.TRADING_QUERY_NAMES, *demo.TRADING_SOURCE_NAMES, demo.TRADING_REACTION}
+        def runtime(status=None, missing=None):
+            items = [{"name": name, "id": name,
+                      "role": "query" if name in demo.TRADING_QUERY_NAMES else "source",
+                      "status": (status or {}).get(name, "Running")}
+                     for name in names if name != missing]
+            return {"success": True, "data": {"instanceId": demo.INSTANCE, "running": True,
+                                              "components": items}}
+        with patch.object(demo, "request", return_value=runtime()):
+            self.assertTrue(demo.trading_ready("http://127.0.0.1:1"))
+        with patch.object(demo, "request", return_value=runtime(missing=demo.TRADING_REACTION)):
+            self.assertFalse(demo.trading_ready("http://127.0.0.1:1"))
+        with patch.object(demo, "request", return_value=runtime({"watchlist-query": "Starting"})):
+            self.assertFalse(demo.trading_ready("http://127.0.0.1:1"))
+        with patch.object(demo, "request", return_value=runtime({"watchlist-query": "Error"})), \
+                self.assertRaisesRegex(RuntimeError, "watchlist-query"):
+            demo.trading_ready("http://127.0.0.1:1")
+
     def test_chain_consumes_projected_result_and_label(self):
-        alert, count = exercise.definitions({
-            "price-ticker-query": "00000000-0000-4000-8000-000000000001"
-        })
-        self.assertEqual(
-            alert["inputs"],
-            [{"id": "00000000-0000-4000-8000-000000000001"}],
-        )
-        self.assertEqual(count["inputs"], [{"id": alert["id"]}])
+        alert, count = exercise.definitions()
+        self.assertEqual(alert["inputs"], ["price-ticker-query"])
+        self.assertEqual(count["inputs"], ["tutorial-price-alerts"])
         self.assertEqual(alert["name"], "tutorial-price-alerts")
         self.assertEqual(count["name"], "tutorial-price-alert-count")
-        self.assertIn("p:PriceAlert", count["query"])
-        self.assertEqual(alert["result"], {"label": "PriceAlert"})
+        self.assertIn("p:PriceAlert", count["config"]["query"])
+        self.assertEqual(alert["config"]["result"], {"label": "PriceAlert"})
         for query in (alert, count):
-            self.assertNotIn("sources", query)
-            self.assertEqual(query["queryLanguage"], "Cypher")
+            self.assertEqual(query["kind"], "drasi.query/indexed")
 
     def test_documented_chained_query_matches_the_executed_declaration(self):
         readme = (demo.TUTORIAL / "README.md").read_text()
         declarations = [json.loads(block) for block in re.findall(r"```json\n(.*?)\n```", readme, re.S)]
-        alert, _ = exercise.definitions({
-            "price-ticker-query": "adcf3898-5db4-4c1f-a5d4-207f1a85f277"
-        })
+        alert, _ = exercise.definitions()
         self.assertIn(alert, declarations)
         for script in re.findall(r"python3 (scripts/[a-z_]+\.py)", readme):
             self.assertTrue((demo.TUTORIAL / script).is_file(), script)
@@ -115,10 +123,6 @@ class TutorialContractTests(unittest.TestCase):
                 return container
             if arguments[:2] == ["podman", "port"]:
                 return "127.0.0.1:55123"
-            if "inspect" in arguments:
-                return json.dumps({"instances": [{"id": demo.INSTANCE, "sources": []}]})
-            if "settings" in arguments:
-                return f"export DRASI_TEST_{arguments[-1].replace('-', '_').upper()}='value'\n"
             return "{}"
 
         def spawn(*args, **kwargs):
@@ -130,14 +134,14 @@ class TutorialContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / "state"
             def listing(url, *args, **kwargs):
-                names = demo.TRADING_SOURCE_NAMES if url.endswith("/sources") \
-                    else demo.TRADING_QUERY_NAMES
-                return {"success": True, "data": [
-                    {"id": f"10000000-0000-4000-8000-{index:012d}", "name": name}
-                    for index, name in enumerate(sorted(names), 1)
-                ]}
+                names = sorted({*demo.TRADING_SOURCE_NAMES, *demo.TRADING_QUERY_NAMES})
+                return {"success": True, "data": {"instanceId": demo.INSTANCE, "running": True, "components": [
+                    {"id": f"10000000-0000-4000-8000-{index:012d}", "name": name, "role": "query",
+                     "status": "Running"}
+                    for index, name in enumerate(names, 1)
+                ]}}
             with patch.object(demo, "STATE", state), \
-                    patch.object(demo, "verified_build", return_value=(Path("/local/server"), Path("/local/plugins"), Path("/local/generator"))), \
+                    patch.object(demo, "verified_build", return_value=(Path("/local/server"), Path("/local/plugins"))), \
                     patch.object(demo, "command", side_effect=execute), \
                     patch.object(demo, "available_port", side_effect=range(55100, 55105)), \
                     patch.object(demo, "wait_for", side_effect=[None, RuntimeError("API unavailable")] if fail_api else None), \
@@ -172,6 +176,9 @@ class TutorialContractTests(unittest.TestCase):
         app_env = processes[-1][2]["env"]
         self.assertEqual(app_env["VITE_TRADING_API_URL"], "http://127.0.0.1:55103")
         self.assertEqual(app_env["VITE_DRASI_SERVER_URL"], "http://127.0.0.1:55100")
+        self.assertEqual(app_env["VITE_TRADING_APP_ORIGIN"], "http://127.0.0.1:55104")
+        setup = next(arguments for arguments, _ in calls if "scripts/qualify-setup.ts" in arguments)
+        self.assertEqual(setup[:3], ["node", "--import", "tsx"])
 
     def test_failed_api_is_reported_and_only_owned_database_is_removed(self):
         calls, processes, container = self.run_with_mocked_services(fail_api=True)

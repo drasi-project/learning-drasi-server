@@ -52,5 +52,8 @@ INSERT INTO vehicles (plate, driver_name, customer_name, make, model, color, loc
 -- (drasi_user) already exists with full access to the PhysicalOperations
 -- database; it additionally needs the server-wide replication privileges to open
 -- a binlog stream.
-GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'drasi_user'@'%';
+GRANT REPLICATION SLAVE, REPLICATION CLIENT, RELOAD ON *.* TO 'drasi_user'@'%';
+-- The coordinated bootstrap provider takes a consistent snapshot (RELOAD) and
+-- reads session attributes to clean up after itself.
+GRANT SELECT ON performance_schema.* TO 'drasi_user'@'%';
 FLUSH PRIVILEGES;

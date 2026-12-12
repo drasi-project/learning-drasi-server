@@ -51,7 +51,9 @@ GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO drasi_user;
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'drasi_otel_observability_pub') THEN
-        CREATE PUBLICATION drasi_otel_observability_pub FOR TABLE service_slo_policy;
+        -- The PostgreSQL Source refuses a publication that publishes TRUNCATE.
+        CREATE PUBLICATION drasi_otel_observability_pub FOR TABLE service_slo_policy
+            WITH (publish = 'insert, update, delete');
     END IF;
 END
 $$;
@@ -62,13 +64,7 @@ SELECT * FROM (VALUES
 ) AS d(service_name, metric_name, threshold_ms)
 WHERE NOT EXISTS (SELECT 1 FROM service_slo_policy);
 
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = 'drasi_otel_observability_slot') THEN
-        PERFORM pg_create_logical_replication_slot('drasi_otel_observability_slot', 'pgoutput');
-    END IF;
-END
-$$;
+-- The PostgreSQL Source creates and owns its replication slot.
 
 SET client_min_messages = NOTICE;
 DO $$
@@ -76,6 +72,5 @@ BEGIN
     RAISE NOTICE 'OTel Observability database initialized successfully!';
     RAISE NOTICE 'Table: service_slo_policy';
     RAISE NOTICE 'Publication: drasi_otel_observability_pub';
-    RAISE NOTICE 'Replication slot: drasi_otel_observability_slot';
 END
 $$;

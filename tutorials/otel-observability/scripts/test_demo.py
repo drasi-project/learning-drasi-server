@@ -34,10 +34,11 @@ class DemoTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "port/namespace"):
             demo.ownership()
 
-    def test_otlp_listener_and_collector_port_must_match(self):
-        os.environ["OTEL_GRPC_BIND"] = "0.0.0.0:55555"
-        with self.assertRaisesRegex(ValueError, "OTEL_GRPC_PORT"):
-            demo.environment()
+    def test_otlp_token_is_private_and_stable(self):
+        token = demo.otlp_token()
+        self.assertRegex(token, r"^[0-9a-f]{48}$")
+        self.assertEqual(demo.otlp_token(), token)
+        self.assertEqual((demo.state() / "otlp-token").stat().st_mode & 0o777, 0o600)
 
     def test_reject_cached_wrong_checkout_variant(self):
         image = {"Config": {"Env": ["SERVICE_NAME=checkout", "SERVICE_VERSION=v41", "WORK_MS=400"]}}
@@ -45,14 +46,18 @@ class DemoTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "incorrect"):
             demo.verify_image(image, "checkout", "v42", 920)
 
-    def test_render_plain_kubernetes_fields_only(self):
-        demo.environment()
-        rendered = demo.render_config((demo.TUTORIAL / "server-config.yaml").read_text())
-        self.assertNotIn("${KUBECONFIG_PATH}", rendered)
-        self.assertNotIn("${K8S_NAMESPACE", rendered)
-        self.assertIn('"otel-test"', rendered)
-        self.assertIn("${OTEL_GRPC_BIND", rendered)
-        self.assertIn("${SERVER_PORT", rendered)
+    def test_collector_sends_the_token_the_source_requires(self):
+        import yaml
+        collector = list(yaml.safe_load_all((demo.TUTORIAL / "k8s/collector.yaml").read_text()))
+        relay = yaml.safe_load(collector[0]["data"]["relay.yaml"])
+        self.assertEqual(relay["exporters"]["otlp/drasi"]["headers"],
+                         {"authorization": "Bearer ${env:DRASI_OTLP_TOKEN}"})
+        container = collector[1]["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(container["env"], [{"name": "DRASI_OTLP_TOKEN", "valueFrom": {
+            "secretKeyRef": {"name": "drasi-otlp-token", "key": "token"}}}])
+        otel = definition()["sources"]["otel"]["config"]
+        self.assertEqual(otel["authToken"], "${env:OTEL_AUTH_TOKEN}")
+        self.assertEqual(otel["grpcPort"], "${env:OTEL_GRPC_PORT:-14317}")
 
     def test_port_probe_rejects_listener_but_allows_restart(self):
         with socket.socket() as listener:
@@ -122,14 +127,39 @@ class DemoTests(unittest.TestCase):
 
     def test_instance_runtime_identity_is_required(self):
         with patch.object(demo, "get_json", return_value={
-            "success": True, "data": {"instanceId": "foreign", "runtime": "computationGraph", "running": True},
+            "success": True, "data": {"instanceId": "foreign", "running": True, "components": []},
         }):
             with self.assertRaisesRegex(RuntimeError, "runtime identity"):
                 demo.check()
 
-    def test_query_results_are_current_api_array(self):
-        with patch.object(demo, "get_json", return_value={"success": True, "data": [{"service": "checkout"}]}):
+    def test_every_component_must_be_running(self):
+        components = [{"name": name, "status": "Running"} for name in demo.COMPONENTS]
+        components[0]["status"] = "Starting"
+        with patch.object(demo, "get_json", return_value={"success": True, "data": {
+                "instanceId": demo.INSTANCE, "running": True, "revision": 1, "components": components}}):
+            with self.assertRaisesRegex(RuntimeError, "not running"):
+                demo.check()
+
+    def test_query_results_are_the_dashboard_snapshot_rows(self):
+        demo.environment()
+        snapshot = [{"operation": "ADD", "identity": ["k"], "after": {"service": "checkout"}}]
+        with patch.object(demo, "get_json", return_value=snapshot) as get:
             self.assertEqual(demo.results("checkout-health"), [{"service": "checkout"}])
+        self.assertEqual(get.call_args.args[0], "http://127.0.0.1:8381/snapshot/checkout-health")
+        with self.assertRaisesRegex(ValueError, "does not serve"):
+            demo.results("unknown")
+
+    def test_relay_sends_owned_namespace_deployments_to_the_k8s_source(self):
+        demo.environment()
+        owner = demo.ownership(create=True)
+        with patch.object(demo.subprocess, "Popen") as popen:
+            demo.relay()
+        command = popen.call_args.args[0]
+        self.assertEqual(command[2:6], [
+            "--resource", "deployments", "--push-url",
+            f"http://127.0.0.1:8380/api/v1/instances/{demo.INSTANCE}/sources/k8s/push"])
+        self.assertEqual(command[command.index("--context") + 1], "k3d-" + owner["cluster"])
+        self.assertEqual(command[command.index("--namespace") + 1], "otel-test")
 
     def test_kubectl_always_scopes_namespace_and_kubeconfig(self):
         demo.environment()
@@ -142,45 +172,48 @@ class DemoTests(unittest.TestCase):
             "--kubeconfig", str(demo.state() / "kubeconfig.yaml"), "--namespace", "otel-test",
         ])
 
-    def test_query_metrics_sum_phases_by_current_query_name(self):
+    def test_query_metrics_sum_phases_and_change_kinds_by_query_name(self):
+        common = 'component_kind="query",graph_id="g",instance_id="otel-observability-server"'
         text = "\n".join([
             "# TYPE drasi_query_results_emitted counter",
-            'drasi_component_info{component_id="q1",component_kind="query",component_name="slo-alert"} 1',
+            f'drasi_component_info{{component_id="q1",{common},component_name="slo-alert"}} 1',
             'drasi_component_info{component_id="s1",component_kind="source",component_name="otel"} 1',
-            'drasi_component_info{component_id="q2",component_kind="query",component_name="renamed"} 0',
-            'drasi_query_events_processed{phase="bootstrap",query_id="q1"} 2',
-            'drasi_query_events_processed{phase="steady",query_id="q1"} 10',
-            'drasi_query_results_emitted{query_id="q1"} 3',
-            'drasi_query_results_emitted{query_id="q2"} 7',
+            f'drasi_query_events_processed{{component_id="q1",{common},phase="bootstrap"}} 2',
+            f'drasi_query_events_processed{{component_id="q1",{common},phase="steady"}} 10',
+            f'drasi_query_results_emitted{{change_kind="add",component_id="q1",{common}}} 2',
+            f'drasi_query_results_emitted{{change_kind="update",component_id="q1",{common}}} 1',
+            f'drasi_query_results_emitted{{change_kind="add",component_id="q2",{common}}} 7',
         ])
         self.assertEqual(demo.query_metrics(text), {"slo-alert": (12, 3)})
 
     def test_optional_webhook_reaction_ignores_latency_samples(self):
-        try:
-            import yaml
-        except ImportError:
-            self.skipTest("PyYAML is not installed")
+        import yaml
         lines = (demo.TUTORIAL / "server-config.yaml").read_text().splitlines()
-        start = next(i for i, line in enumerate(lines) if line.startswith("  #     - kind: http"))
-        block = [line.replace("# ", "", 1) for line in lines[start:] if line.startswith("  #")]
-        reaction = yaml.safe_load("\n".join(block))[0]
-        self.assertEqual(reaction["queries"], ["slo-alert-notices", "missing-heartbeat"])
-        routes = reaction["outputTemplates"]["routes"]
+        start = lines.index("        # discord-alerts:")
+        block = [line.replace("# ", "", 1) for line in lines[start:] if line.startswith("        #")]
+        reaction = yaml.safe_load("\n".join(block))["discord-alerts"]
+        self.assertEqual(reaction["kind"], "drasi.network/http-reaction")
+        self.assertEqual(reaction["inputs"], ["slo-alert-notices", "missing-heartbeat"])
+        routes = reaction["config"]["outputTemplates"]["routes"]
         self.assertEqual(set(routes["slo-alert-notices"]), {"added", "updated", "deleted"})
-        config = yaml.safe_load((demo.TUTORIAL / "server-config.yaml").read_text())
-        notices = next(query for query in config["instances"][0]["queries"]
-                       if query["name"] == "slo-alert-notices")
-        self.assertNotIn("latencyMs", notices["query"])
+        notices = definition()["transformers"]["slo-alert-notices"]["config"]["query"]
+        self.assertNotIn("latencyMs", notices)
 
-    def test_explicit_shared_query_edges(self):
-        config = (demo.TUTORIAL / "server-config.yaml").read_text()
-        self.assertEqual(config.count("label: ServiceHealth"), 2)  # result and policy join key
-        self.assertEqual(config.count("- current-health"), 3)  # two consumers and dashboard
-        self.assertEqual(config.count("- checkout-heartbeat"), 2)  # timer and dashboard
-        self.assertIn("autoInstallPlugins: false", config)
-        self.assertNotIn("ref: source/", config)
+    def test_helper_components_match_the_definition(self):
+        graph = definition()
+        names = {*graph["sources"], *graph["transformers"], *graph["reactions"]}
+        self.assertEqual(demo.COMPONENTS, names)
+        self.assertEqual(graph["reactions"]["dashboard"]["inputs"], list(demo.DASHBOARD))
+        self.assertIn("autoInstallPlugins: false", (demo.TUTORIAL / "server-config.yaml").read_text())
         requests = (demo.TUTORIAL / "requests.http").read_text()
-        self.assertNotIn("{{baseUrl}}/api/v1/queries", requests)
+        self.assertNotIn("/computation", requests)
+        self.assertNotIn("/results", requests)
+
+
+def definition():
+    import yaml
+    config = yaml.safe_load((demo.TUTORIAL / "server-config.yaml").read_text())
+    return config["instances"][0]["definition"]
 
 
 if __name__ == "__main__":

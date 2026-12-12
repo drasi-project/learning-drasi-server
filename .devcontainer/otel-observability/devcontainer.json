@@ -29,16 +29,20 @@
     ],
     "forwardPorts": [
         8380,
+        8381,
         3000,
         5732,
         14317,
-        14318,
         18080
     ],
     "portsAttributes": {
         "8380": {
             "label": "Drasi Server API",
             "onAutoForward": "notify"
+        },
+        "8381": {
+            "label": "Dashboard SSE reaction",
+            "onAutoForward": "silent"
         },
         "3000": {
             "label": "OTel Observability Dashboard",
@@ -80,13 +84,12 @@
         "CARGO_INCREMENTAL": "0",
         "CARGO_PROFILE_DEV_DEBUG": "0",
         "SERVER_HOST": "0.0.0.0",
-        "DASHBOARD_HOST": "0.0.0.0",
         "POSTGRES_HOST": "localhost",
         "POSTGRES_PORT": "5732",
         "SERVER_PORT": "8380",
         "DASHBOARD_PORT": "3000",
+        "DASHBOARD_SSE_PORT": "8381",
         "CHECKOUT_CONTROL_PORT": "18080",
-        "OTEL_GRPC_PORT": "14317",
-        "OTEL_HTTP_PORT": "14318"
+        "OTEL_GRPC_PORT": "14317"
     }
 }

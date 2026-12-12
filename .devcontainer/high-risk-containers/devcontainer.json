@@ -29,6 +29,7 @@
     ],
     "forwardPorts": [
         8380,
+        8381,
         3000,
         5732
     ],
@@ -36,6 +37,10 @@
         "8380": {
             "label": "Drasi Server API",
             "onAutoForward": "notify"
+        },
+        "8381": {
+            "label": "Dashboard SSE reaction",
+            "onAutoForward": "silent"
         },
         "3000": {
             "label": "High Risk Containers Dashboard",

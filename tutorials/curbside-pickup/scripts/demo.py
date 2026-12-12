@@ -25,35 +25,17 @@ import local_build
 
 INSTANCE = "curbside-pickup-server"
 PLUGINS = (
-    "drasi-computation-transformer-query",
+    "drasi-transformer-query",
     "drasi-source-postgres", "drasi-bootstrap-postgres",
-    "drasi-source-mysql", "drasi-bootstrap-mysql", "drasi-reaction-dashboard",
+    "drasi-source-mysql", "drasi-bootstrap-mysql", "drasi-reaction-sse",
 )
 PANELS = (
     "orders-preparing", "orders-ready", "vehicles-parking",
     "vehicles-curbside", "delivery", "delay",
 )
 QUERIES = (*PANELS, "pickup-state")
-COMPONENT_IDS = {
-    "retail-ops": "8ec619dc-7515-4721-929a-be905090ded2",
-    "physical-ops": "a0eeaced-9965-47f4-b6c4-20080fb188a9",
-    "orders-preparing": "06d6824e-99a3-4c61-9961-78d59d6da38a",
-    "orders-ready": "56a7465f-c326-4827-a270-8411277a8012",
-    "vehicles-parking": "ad563c5b-aa09-440d-8900-ed99bebd5ab5",
-    "vehicles-curbside": "33aec50d-09b2-49e0-9738-496ce44e6406",
-    "pickup-state": "5bc81ea8-a74d-426a-a148-b0817a4dd0f4",
-    "delivery": "e0061b93-c241-40f8-8610-dba59d35461a",
-    "delay": "4f1542af-b5af-42a6-9766-f51bf484810e",
-    "curbside-dashboard": "680cbd42-cb8f-4570-8417-e02823e55753",
-}
+COMPONENTS = {"retail-ops", "physical-ops", *QUERIES, "dashboard"}
 IMAGES = ("docker.io/library/postgres:15-alpine", "docker.io/library/mysql:8.0")
-
-
-def component_id(name):
-    try:
-        return COMPONENT_IDS[name]
-    except KeyError as error:
-        raise ValueError(f"Unknown configured component name: {name}") from error
 
 
 def state_dir():
@@ -84,9 +66,14 @@ def load_environment():
         os.environ.setdefault(name + "_HOST", "127.0.0.1")
         if os.environ[name + "_HOST"] not in ("localhost", "127.0.0.1"):
             raise ValueError(f"{name}_HOST must refer to this demo's local database")
-    for name, port in (("SERVER", "8480"), ("DASHBOARD", "3000"), ("WEBUI", "3001")):
+    for name, port in (("SERVER", "8480"), ("DASHBOARD", "3000"), ("WEBUI", "3001"),
+                       ("DASHBOARD_SSE", "8481")):
         os.environ.setdefault(name + "_HOST", "127.0.0.1")
         os.environ.setdefault(name + "_PORT", port)
+    os.environ.setdefault("POSTGRES_PASSWORD", "drasi_password")
+    os.environ.setdefault("MYSQL_PASSWORD", "drasi_password")
+    # The dashboard SSE reaction allows the dashboard page's origin.
+    os.environ["DASHBOARD_ORIGIN"] = f"http://127.0.0.1:{int(os.environ['DASHBOARD_PORT'])}"
     for name, expected in (
         ("POSTGRES_DATABASE", "RetailOperations"), ("MYSQL_DATABASE", "PhysicalOperations"),
         ("POSTGRES_USER", "drasi_user"), ("MYSQL_USER", "drasi_user"),
@@ -95,9 +82,9 @@ def load_environment():
         if os.environ.get(name, expected) != expected:
             raise ValueError(f"{name} must match the supplied local demo seed configuration")
     ports = [int(os.environ[name + "_PORT"]) for name in
-             ("POSTGRES", "MYSQL", "SERVER", "DASHBOARD", "WEBUI")]
+             ("POSTGRES", "MYSQL", "SERVER", "DASHBOARD", "WEBUI", "DASHBOARD_SSE")]
     if len(set(ports)) != len(ports) or any(not 1 <= port <= 65535 for port in ports):
-        raise ValueError("All five demo ports must be distinct and between 1 and 65535")
+        raise ValueError("All six demo ports must be distinct and between 1 and 65535")
 
 
 def run(argv, *, capture=False, stdin=None, cwd=TUTORIAL):
@@ -223,7 +210,7 @@ def cleanup(volumes=False):
 
 
 def get_json(url):
-    with urllib.request.urlopen(url, timeout=3) as response:
+    with urllib.request.urlopen(url, timeout=10) as response:
         return json.load(response)
 
 
@@ -231,41 +218,38 @@ def api_url():
     return f"http://127.0.0.1:{os.environ['SERVER_PORT']}/api/v1/instances/{INSTANCE}"
 
 
+def api(path):
+    response = get_json(api_url() + "/" + path)
+    if response.get("success") is not True:
+        raise RuntimeError(f"Cannot inspect {path}: {response}")
+    return response["data"]
+
+
 def check():
-    proof = get_json(api_url() + "/runtime")
-    if proof.get("success") is not True or proof.get("data") != {
-        "instanceId": INSTANCE, "runtime": "computationGraph", "running": True,
-    }:
-        raise RuntimeError(f"Expected this instance's running ComputationGraph, got {proof}")
-    for kind, expected in (
-        ("sources", {"retail-ops", "physical-ops"}),
-        ("queries", set(QUERIES)), ("reactions", {"curbside-dashboard"}),
-    ):
-        response = get_json(api_url() + "/" + kind)
-        if response.get("success") is not True:
-            raise RuntimeError(f"Cannot inspect {kind}: {response}")
-        components = response["data"]
-        identities = {(component["id"], component["name"]) for component in components}
-        required = {(component_id(name), name) for name in expected}
-        if not required <= identities or any(
-                component["status"].lower() != "running" for component in components):
-            raise RuntimeError(f"Unexpected or stopped {kind}: {components}")
-    dashboards = get_json(f"http://127.0.0.1:{os.environ['DASHBOARD_PORT']}/api/dashboards")
-    if not any(item["id"] == "curbside-pickup" for item in dashboards):
-        raise RuntimeError("The Curbside Pickup dashboard is not available")
+    runtime = api("runtime")
+    if runtime.get("instanceId") != INSTANCE or runtime.get("running") is not True:
+        raise RuntimeError(f"Expected this instance to be running, got {runtime}")
+    statuses = {item["name"]: item["status"] for item in runtime["components"]
+                if not item.get("owner")}
+    missing = COMPONENTS - set(statuses)
+    waiting = {name: status for name, status in statuses.items() if status != "Running"}
+    if missing or waiting:
+        raise RuntimeError(f"Missing components {sorted(missing)}; not running: {waiting}")
     console = get_json(f"http://127.0.0.1:{os.environ['WEBUI_PORT']}/api/state")
     if console.get("connecting") or console.get("error") or not {
             "orders", "vehicles", "log"} <= console.keys():
         raise RuntimeError(f"Operations console is not connected to both databases: {console}")
-    return proof
+    return {"instanceId": INSTANCE, "revision": runtime["revision"], "components": statuses}
 
 
 def graph():
     import graph_view
-    response = get_json(api_url() + "/computation")
-    if response.get("success") is not True:
-        raise RuntimeError(f"Graph inspection failed: {response}")
-    return graph_view.render(response["data"], INSTANCE)
+    return graph_view.render(api("definition"), api("runtime"), INSTANCE)
+
+
+def snapshot(query):
+    """The dashboard reaction's snapshot of `query`: its current rows as ADD changes."""
+    return get_json(f"http://127.0.0.1:{int(os.environ['DASHBOARD_SSE_PORT'])}/snapshot/{query}")
 
 
 def start():
@@ -284,7 +268,7 @@ def start():
         stream.write(str(os.getpid()) + "\n")
     previous = signal.getsignal(signal.SIGTERM)
     try:
-        for name in ("SERVER", "DASHBOARD", "WEBUI"):
+        for name in ("SERVER", "DASHBOARD", "WEBUI", "DASHBOARD_SSE"):
             with socket.socket() as probe:
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 probe.bind((os.environ[name + "_HOST"], int(os.environ[name + "_PORT"])))
@@ -309,8 +293,12 @@ def start():
 
         proof = wait_for(ready, "Curbside Pickup readiness")
         (state / "runtime.json").write_text(json.dumps(proof, indent=2) + "\n")
-        print(f"\nCurbside Pickup READY: two sources, seven queries, six panels."
-              f"\nDashboard: http://localhost:{os.environ['DASHBOARD_PORT']}"
+        import live_viewer
+        live_viewer.start(
+            os.environ["DASHBOARD_PORT"],
+            f"http://127.0.0.1:{int(os.environ['DASHBOARD_SSE_PORT'])}", PANELS, "Curbside Pickup")
+        print(f"\nCurbside Pickup READY: two sources, seven queries, six dashboard tables."
+              f"\nDashboard: the address above"
               f"\nOperations console: http://localhost:{os.environ['WEBUI_PORT']}"
               "\nCtrl+C stops both processes and preserves database data.", flush=True)
         while all(process.poll() is None for process in processes):

@@ -15,18 +15,28 @@ describe the relationship between risky images and running applications, and
 have something watch for the overlap continuously.
 
 This tutorial builds a **High Risk Containers** dashboard on **Drasi Server**.
-A PostgreSQL table holds risky image tags, a Kubernetes source watches real
-Pods, and a reusable query publishes their container inventory. A second query
-joins that inventory to the risky-image list. The **dashboard reaction** renders
-the findings live, with no application code or bespoke web UI. An optional
-**HTTP reaction** sends the same findings and resolutions to Discord or another
-webhook endpoint.
+A PostgreSQL table holds risky image tags, the real Pods of a Kubernetes
+namespace flow into Drasi, and a reusable query publishes their container
+inventory. A second query joins that inventory to the risky-image list. Query
+results leave Drasi only through **reactions**: an **SSE reaction** serves the
+findings to a small generic dashboard page in this repository, with no
+application code to write. An optional **HTTP reaction** sends the same
+findings and resolutions to Discord or another webhook endpoint.
+
+{{% alert title="How the Pods reach Drasi" color="info" %}}
+Drasi does not have a Kubernetes source plugin yet. A small relay in this
+repository (`scripts/k8s_relay.py`) watches the namespace's Pods with
+`kubectl get pods --watch` and sends each change to an ordinary **HTTP
+source** through Drasi Server's push route. Each Pod arrives as a `Pod` node
+with the same properties the queries use: `name`, `namespace`, `phase` and a
+`containers` list.
+{{% /alert %}}
 
 The scenario stays small: two Pods, two initial risky-image records, one
 dashboard, then an image flagged in PostgreSQL and a Pod upgraded in Kubernetes.
-The reusable inventory is the computation-graph improvement: another query can
-consume the same normalized containers without another Kubernetes watch or
-another unwind pipeline.
+The reusable inventory is the point: another query can consume the same
+normalized containers without another Kubernetes watch or another unwind
+pipeline.
 
 | Step | What you'll do |
 | ---- | -------------- |
@@ -39,7 +49,7 @@ another unwind pipeline.
 
 {{% alert title="Before you begin" color="info" %}}
 - Use two terminals, both in `tutorials/high-risk-containers/`. Terminal 1 runs Server in the foreground; Terminal 2 changes data.
-- Default loopback ports are API `8380`, dashboard `3000`, PostgreSQL `5732` and Kubernetes API `6550`. Copy `.env.example` to `.env` before the first run to change them.
+- Use a third terminal for the dashboard page. Default loopback ports are API `8380`, dashboard SSE reaction `8381`, the Pods' HTTP source `8382`, dashboard page `3000`, PostgreSQL `5732` and Kubernetes API `6550`. Copy `.env.example` to `.env` before the first run to change them.
 - Python commands below use `python3`; on Windows use `python` with Python 3.11 or newer. The existing `.sh` and `.ps1` helpers delegate to the same runner.
 - The runner writes build provenance, ownership and a private kubeconfig under `.runtime/`. Do not copy this directory between machines or delete its ownership record while resources exist.
 {{% /alert %}}
@@ -48,8 +58,7 @@ another unwind pipeline.
 
 ### Existing local checkouts
 
-Use this directory layout, with the matching computation-graph versions already
-checked out:
+Use this directory layout, with matching versions already checked out:
 
 ```text
 workspace/
@@ -101,12 +110,11 @@ python3 scripts/demo.py build
 python3 scripts/demo.py verify-build
 ```
 
-The shared builder compiles Server and these seven plugins from your local
+The shared builder compiles Server and these six plugins from your local
 Core checkout: `drasi-source-postgres`, `drasi-bootstrap-postgres`,
-`drasi-source-kubernetes`, `drasi-bootstrap-kubernetes`,
-`drasi-reaction-dashboard`, `drasi-reaction-http` and
-`drasi-computation-transformer-query`. The last one runs the Cypher queries and
-provides the `unwind` middleware used below. The builder records the checkout
+`drasi-source-http`, `drasi-reaction-sse`, `drasi-reaction-http` and
+`drasi-transformer-query`. The last one runs the Cypher queries
+(`drasi.query/indexed`) and provides the `unwind` middleware used below. The builder records the checkout
 revisions and the hash of every file it builds, and copies the plugins into a
 private folder under `.runtime/`. Before each start the runner checks those
 hashes, and Server loads plugins only from that folder, not from `PATH`,
@@ -134,8 +142,11 @@ The first run allocates a unique run ID and records it in
 2. Starts an owned PostgreSQL container and volume. An empty database is seeded
    with `my-app:0.1` as a *Security Risk* and `redis:6.2.3-alpine` as a
    *Compliance Issue*.
-3. Starts the verified local Server/plugin bundle with a private copy of
-   `server-config.yaml`, scoped to this cluster's kubeconfig and namespace.
+3. Starts the verified local Server/plugin bundle with `server-config.yaml`.
+4. When Server is ready, starts the Pod relay against the private kubeconfig,
+   context and namespace. Its first lines list the Pods it sent
+   (`relay: ADDED pods <namespace>/my-app-1`); each later Pod change prints
+   another line.
 
 It never switches your global kubectl context. All Kubernetes helpers specify
 the private kubeconfig, named context and namespace. Existing resources are
@@ -144,22 +155,17 @@ reused only after ownership checks, not because their names happen to match.
 Wait for:
 
 ```text
-High Risk Containers READY: both sources, both queries and all reactions are running.
+High Risk Containers READY: both sources, both queries and the dashboard reaction are running; the relay is sending the namespace's Pods.
 ```
 
 The runner prints this only after checking more than an open port: the
-`runtime` endpoint reports this instance with `running: true`, every source,
-query and reaction reports `Running`, no component of the computation graph has
-failed or is waiting for another component, and the dashboard is being served.
-If the message does not appear, read the Server log in Terminal 1; while Server
-is still starting, `python3 scripts/demo.py graph` in Terminal 2 shows which
-component has failed or is waiting. A missing Kubernetes tool, denied
-list/watch permission, unavailable Kubernetes API or Pod image-pull failure
-stops the run with an error.
-
-Every start logs `WARN ... Table 'ContainerImage' does not exist, skipping`
-from the PostgreSQL bootstrap. It is harmless: `ContainerImage` nodes come from
-the `pod-containers` query, not from a PostgreSQL table.
+`runtime` endpoint reports this instance with `running: true`, and every
+source, query and reaction reports `Running`. If the message does not appear,
+read the Server log in Terminal 1; while Server is still starting,
+`python3 scripts/demo.py graph` in Terminal 2 shows each component's status. A
+missing Kubernetes tool, denied list/watch permission, unavailable Kubernetes
+API or Pod image-pull failure stops the run with an error, and so does the
+relay stopping.
 
 The first image download can outlast the bounded 180-second Pod readiness wait.
 Inspect it with `python3 scripts/demo.py kubectl get pods` and
@@ -171,33 +177,30 @@ Pods without resetting their images or the database.
 ### Startup and restart guarantees
 
 **First start:** the database is seeded only when empty, and the two Pods are
-created only when the owned namespace has no Pods. The PostgreSQL bootstrap
-loads existing risks; Kubernetes bootstrap lists existing Pods. The
-`pod-containers` query publishes its inventory snapshot, and
-`high-risk-containers` bootstraps from that derived output plus the risk table
+created only when the owned namespace has no Pods. The PostgreSQL source's
+bootstrap provider loads existing risks, and the relay sends the existing Pods
+as soon as Server is ready. The `pod-containers` query publishes its inventory,
+and `high-risk-containers` starts from that derived output plus the risk table
 before maintaining live results.
 
 **Normal restart:** Ctrl+C stops only Server. Run `start-demo` again, or use
 `python3 scripts/demo.py start` when the cluster and database are already
 running. Neither command resets risk rows or reapplies the original Pod image
 tags. Query results are kept in memory, so at startup Server rebuilds them from
-the current PostgreSQL rows and Pods. `persistConfig: false` means configuration
+the current PostgreSQL rows and the Pods the relay sends again. `persistConfig: false` means configuration
 changes made through the REST API are not saved; put lasting changes in
 `server-config.yaml`, then restart.
 
-**What reactions see across a restart:** reactions receive only changes that
-happen while Server is running. A finding that appears or is resolved while
-Server is stopped shows up correctly in the rebuilt results and on the
-dashboard, but the optional webhook reaction sends no message for it, and it
-does not re-send findings that already exist when Server starts. Use the
-dashboard or the query results API for the current state; do not treat webhook
-messages as an audit log.
+**What reactions see across a restart:** reactions receive the changes that
+happen while they run. Because the relay sends the Pods after Server starts,
+every finding appears as a new result at each start: the optional webhook
+reaction sends a detection message for `my-app-1` each time. Use the dashboard
+for the current state; do not treat webhook messages as an audit log.
 
 This tutorial keeps query indexes in memory rather than using the durable
-indexes from Getting Started (Step 8). A query fed by the Kubernetes source
-cannot resume from a saved index: with `persistIndex: true` the first start
-works, but the next start stops with `source subscription requires
-reset/rebootstrap before this query can resume`.
+storage from Getting Started (Step 8). An HTTP source keeps nothing it could
+replay, so a durable query fed by it cannot resume; the relay sends the
+current Pods at each start instead.
 
 **Reset and cleanup are explicit:** `reset` changes only the tutorial's added
 risk record and its two Pod images. `cleanup` deletes the owned cluster and
@@ -207,25 +210,27 @@ retained database rows remain as you left them.
 
 ## Step 3 of 4: Open the Dashboard {#dashboard}
 
-After the READY message, open <http://localhost:3000> (or your configured
-dashboard port). In the dev container, use the **High Risk Containers Dashboard**
-entry in VS Code's **Ports** panel.
+The `dashboard` reaction in `server-config.yaml` is an SSE reaction that reads
+`high-risk-containers`. It serves the query's current rows at
+`GET http://127.0.0.1:8381/snapshot/high-risk-containers` and streams every
+later change at `GET http://127.0.0.1:8381/events`.
 
-The predefined dashboard contains:
+In **Terminal 3**, serve the dashboard page:
 
-- **High Risk Containers** KPI: count of matching containers.
-- **Running High Risk Containers** table: Pod, namespace, container, image,
-  reason and mitigation.
-- **Detail**: a Markdown list of findings, or an all-clear message.
+```bash
+python3 scripts/demo.py dashboard
+```
 
-On a fresh run there is exactly one finding: **my-app-1**, running `my-app:0.1`,
-with reason *Security Risk*. The risky Redis image has no matching Pod and does
-not appear. Changes stream to the browser without refresh.
+Open the address it prints (`http://127.0.0.1:3000/?sse=...`). The reaction
+allows the page's origin through its `corsAllowedOrigins` setting. In the dev
+container, VS Code forwards ports `3000` and `8381`.
 
-<img src="images/dashboard.png" width="900" alt="High Risk Containers dashboard showing the count, risky-container table and detail panel">
-
-The image illustrates the dashboard layout; use the live table and the API
-results to observe your run's actual state.
+The page shows the **high-risk-containers** table, headed with its row count:
+Pod, namespace, container, image, reason and mitigation. On a fresh run there
+is exactly one finding: **my-app-1**, running `my-app:0.1`, with reason
+*Security Risk*. The risky Redis image has no matching Pod and does not appear.
+Changes stream to the browser without refresh, and **Changes** lists the latest
+ones.
 
 ## Step 4 of 4: Drive Change {#drive}
 
@@ -249,7 +254,7 @@ ON CONFLICT ("Id") DO UPDATE SET
   "Mitigation" = EXCLUDED."Mitigation";
 ```
 
-**my-app-2** appears with reason *Critical Bug* and the KPI becomes **2**.
+**my-app-2** appears with reason *Critical Bug* and the table has **2** rows.
 PostgreSQL CDC drives the risk join; the Pod did not change and the inventory
 query did not need another watch or a re-unwind. The helper accepts image,
 reason and mitigation arguments if you want to try another risk.
@@ -262,9 +267,10 @@ python3 scripts/demo.py upgrade
 
 This runs `kubectl set image pod/my-app-2 app=ghcr.io/drasi-project/my-app:0.3`
 against the private kubeconfig/context/namespace and waits until the container
-reports that image and is running and ready. **my-app-2** leaves the findings
-and the KPI returns to **1**. The risk row still exists in PostgreSQL; it no
-longer joins to this Pod's image.
+reports that image and is running and ready. The relay prints
+`relay: MODIFIED pods <namespace>/my-app-2`, **my-app-2** leaves the findings
+and the table returns to **1** row. The risk row still exists in PostgreSQL; it
+no longer joins to this Pod's image.
 
 The query reads the Pod's **configured container image** (`spec.containers`),
 not an image digest attestation or a container-health test. The result may
@@ -280,8 +286,8 @@ python3 scripts/demo.py reset
 
 This deletes risk row `101` and recreates any tutorial Pod whose image was
 changed, from `k8s/my-app.yaml` (`my-app-1` on `:0.1`, `my-app-2` on `:0.2`).
-It does not drop the risk table or replication slot. The dashboard returns to
-the single initial finding.
+It does not drop the risk table or the source's replication slot. The
+dashboard returns to the single initial finding.
 
 Recreating the Pod, rather than changing its image back in place, keeps the
 reset fast when you repeat the exercise: each in-place image change restarts
@@ -296,49 +302,65 @@ python3 scripts/demo.py kubectl get pods -o wide
 
 ## How It Works {#how}
 
-### Two real sources
+### Two sources
 
-`devops` uses the PostgreSQL source and bootstrap plugins. The quoted,
-PascalCase `"RiskyImage"` table and `"Image"`, `"Reason"` and `"Mitigation"`
-columns match the labels and properties in the query. `REPLICA IDENTITY FULL`
-supplies old values for deletes/updates; the primary key preserves identity.
+`devops` is a PostgreSQL source (`drasi.postgres/changes`) with its paired
+bootstrap provider. The quoted, PascalCase `"RiskyImage"` table and `"Image"`,
+`"Reason"` and `"Mitigation"` columns match the labels and properties in the
+query. `REPLICA IDENTITY FULL` supplies old values for deletes/updates; the
+primary key preserves identity. The source creates and owns its replication
+slot and keeps its position in the `durable` store.
 
-`k8s` uses the Kubernetes source and bootstrap plugins. It lists and watches
-Pods only in the owned namespace. Authentication uses the private kubeconfig
-written by the runner. The source flattens each Pod into top-level properties
-such as `name`, `namespace`, `labels`, `phase` and `containers` (the Pod's
-`spec.containers` list); it does not pass on the whole Kubernetes JSON
-document.
+`k8s` is an HTTP source (`drasi.network/http-source`) on the loopback address.
+The relay sends it one event per Pod change: `insert` when a Pod appears,
+`update` when it changes and `delete` when it goes, each with a `Pod` node:
+
+```json
+{"operation": "insert", "element": {"type": "node", "id": "<namespace>/my-app-1",
+ "labels": ["Pod"], "properties": {"name": "my-app-1", "namespace": "<namespace>",
+ "phase": "Running", "containers": [{"name": "app", "image": "ghcr.io/drasi-project/my-app:0.1"}]}}}
+```
+
+The relay reads only the owned namespace, through the private kubeconfig
+written by the runner, and passes on only these properties, not the whole
+Kubernetes JSON document.
 
 Server runs both sources, both queries and the reactions as connected
-components of one computation graph. [Dashboard and graph
-inspection](#inspect) shows how to see it.
+components of one graph, described by the instance's graph definition in
+`server-config.yaml`. [Dashboard and graph inspection](#inspect) shows how to
+see it.
 
 ### Normalize once, publish reusable container inventory
 
-The `pod-containers` query attaches an unwind pipeline to its Kubernetes input:
+The `pod-containers` query attaches an unwind pipeline to its `k8s` input:
 
 ```yaml
-inputs:
-  - component: k8s
-    nodes: [Pod]
-    pipeline: [extract-containers]
-middleware:
-  - kind: unwind
-    name: extract-containers
-    config:
-      Pod:
-        - selector: $.containers[*]
-          label: Container
-          key: $.name
-          relation: OWNS
-result:
-  label: ContainerImage
-query: |
-  MATCH (p:Pod)-[:OWNS]->(c:Container)
-  RETURN p.name AS pod, p.namespace AS namespace,
-         c.name AS container, c.image AS image
+pod-containers:
+  kind: drasi.query/indexed
+  inputs:
+    - from: k8s
+      config:
+        pipeline: [extract-containers]
+  config:
+    middleware:
+      - kind: unwind
+        name: extract-containers
+        config:
+          Pod:
+            - selector: $.containers[*]
+              label: Container
+              key: $.name
+              relation: OWNS
+    query: |
+      MATCH (p:Pod)-[:OWNS]->(c:Container)
+      RETURN p.name AS pod, p.namespace AS namespace,
+             c.name AS container, c.image AS image
+    result:
+      label: ContainerImage
 ```
+
+An input's `config` holds the query's settings for that one input; here,
+`pipeline` names the middleware to run on what `k8s` sends.
 
 Each nested container becomes a `Container` node, keyed by its name within the
 Pod and connected to the Pod by an `OWNS` relation. `result.label:
@@ -352,46 +374,36 @@ The downstream query consumes the inventory rather than subscribing to
 Kubernetes again:
 
 ```yaml
-- id: high-risk-containers
-  autoStart: true
-  queryLanguage: Cypher
-  inputs:
-    - component: pod-containers
-    - component: devops
-      nodes: [RiskyImage]
-  result:
-    label: HighRiskContainer
-  joins:
-    - id: HAS_IMAGE
-      keys:
-        - label: ContainerImage
-          property: image
-        - label: RiskyImage
-          property: Image
-  query: |
-    MATCH (c:ContainerImage)-[:HAS_IMAGE]->(i:RiskyImage)
-    RETURN c.pod AS pod, c.namespace AS namespace,
-           c.container AS container, c.image AS image,
-           i.Reason AS reason, i.Mitigation AS mitigation
+high-risk-containers:
+  kind: drasi.query/indexed
+  inputs: [pod-containers, devops]
+  config:
+    joins:
+      - id: HAS_IMAGE
+        keys:
+          - {label: ContainerImage, property: image}
+          - {label: RiskyImage, property: Image}
+    query: |
+      MATCH (c:ContainerImage)-[:HAS_IMAGE]->(i:RiskyImage)
+      RETURN c.pod AS pod, c.namespace AS namespace,
+             c.container AS container, c.image AS image,
+             i.Reason AS reason, i.Mitigation AS mitigation
+    result:
+      label: HighRiskContainer
 ```
 
 The synthetic `HAS_IMAGE` join connects matching image strings across the two
 systems. Inventory updates propagate through the derived graph output;
-database changes update the same join from its other input. Dashboard and
-Discord both subscribe to `high-risk-containers`, so neither duplicates that
-join.
-
-`nodes`, `relations` and `pipeline` select and reshape what a query reads from
-a source. Leave them out when the input is another query: the downstream
-`MATCH (c:ContainerImage)` already selects the published label, and Server
-cannot start a query that sets them on a query input.
+database changes update the same join from its other input. The dashboard and
+Discord reactions both read `high-risk-containers`, so neither duplicates that
+join. The downstream `MATCH (c:ContainerImage)` selects the label the inventory
+query publishes.
 
 ### Dashboard and graph inspection {#inspect}
 
-The dashboard reaction subscribes to the risk query and streams its changes to
-the browser over a WebSocket. The KPI counts rows, the table displays the six
-fields, and the Markdown panel formats the same rows. The predefined layout is
-created at startup.
+The `dashboard` SSE reaction reads the risk query. The page opens its event
+stream, reads the query's snapshot, and then applies each change to the row
+with the same `identity`, so the table always shows the current findings.
 
 To see how the components are connected, run in Terminal 2:
 
@@ -400,54 +412,53 @@ python3 scripts/demo.py graph
 ```
 
 ```text
-Graph high-risk-containers-server (Running)
+Graph high-risk-containers-server (revision 1)
 
 Components:
-  devops                          Source     Running
-  k8s                             Source     Running
-  pod-containers                  Query      Running
-  high-risk-containers            Query      Running
-  high-risk-containers-dashboard  Reaction   Running
-  (6 internal helper components hidden)
+  devops-bootstrap      bootstrap provider  -
+  devops                source              Running
+  k8s                   source              Running
+  pod-containers        query               Running
+  high-risk-containers  query               Running
+  dashboard             reaction            Running
 
 Connections:
+  devops-bootstrap -> devops  (bootstrap)
   devops -> high-risk-containers
   k8s -> pod-containers
-  pod-containers -> high-risk-containers  (data + bootstrap)
-  high-risk-containers -> high-risk-containers-dashboard
+  pod-containers -> high-risk-containers
+  high-risk-containers -> dashboard
 ```
 
-`k8s` feeds only `pod-containers`. The risk query reads the inventory through
-a query-to-query connection that carries live changes (`data`) and, at
-startup, a snapshot of the current inventory (`bootstrap`). Server also creates
-helper components inside each query; the command hides them. With the optional
-webhook reaction enabled, `discord-alerts` appears as a second reaction of
-`high-risk-containers`.
+`k8s` feeds only `pod-containers`. The risk query reads the inventory through a
+query-to-query connection that carried the current inventory when it started
+and carries every later change. With the optional webhook reaction enabled,
+`discord-alerts` appears as a second reaction of `high-risk-containers`. The
+helper reads the instance's definition for the connections and its runtime for
+each component's status.
 
-The command summarizes the graph inspection endpoint. `requests.http` contains
-it and the other instance API requests, including:
+`requests.http` contains the instance API requests and the reaction's snapshot,
+including:
 
 ```text
-GET /api/v1/instances/high-risk-containers-server/runtime
-GET /api/v1/instances/high-risk-containers-server/computation
-GET /api/v1/instances/high-risk-containers-server/queries/e670943a-e9b5-45d4-9b88-c55ac28ce994/results
-GET /api/v1/instances/high-risk-containers-server/queries/445f4635-64b3-48c4-9218-18c85c58b6f9/results
+GET http://127.0.0.1:8380/api/v1/instances/high-risk-containers-server/runtime
+GET http://127.0.0.1:8380/api/v1/instances/high-risk-containers-server/definition
+GET http://127.0.0.1:8381/snapshot/high-risk-containers
 ```
 
 `python3 scripts/demo.py check` repeats the readiness checks and prints what
-they read. `python3 scripts/demo.py inspect` prints the full inspection JSON,
-including each component's lifecycle state, health, and any component it is
-waiting for. A successful HTTP response or `running: true` alone does not prove
-the data pipeline is ready; check component states and the actual results too.
+they read. `python3 scripts/demo.py inspect` prints the instance's definition.
+A successful HTTP response or `running: true` alone does not prove the data
+pipeline is ready; check component states and the actual results too.
 
 ## Optional: Webhook Alerts {#discord}
 
-The dashboard is useful for watching; the **HTTP reaction** can also post a
-message when a finding appears or is resolved. It reacts to real query changes;
-nothing is sent on a timer. Send the messages to a Discord channel, or to a
-small local receiver that prints them and needs no account. With the local
-receiver you can also take the receiver offline and watch how the reaction
-handles a delivery that fails.
+The dashboard is useful for watching; the **HTTP reaction**
+(`drasi.network/http-reaction`) can also post a message when a finding appears
+or is resolved. It reacts to real query changes; nothing is sent on a timer.
+Send the messages to a Discord channel, or to a small local receiver that
+prints them and needs no account. With the local receiver you can also take the
+receiver offline and watch how the reaction handles a delivery that fails.
 
 ### 1. Choose where messages go
 
@@ -470,16 +481,16 @@ another port. Like Discord, it answers each message with `204 No Content`.
 
 ### 2. Enable the reaction
 
-`reaction/http` is already part of the locally built plugin bundle. Do not add
-an OCI plugin reference or enable `autoInstallPlugins`.
+The HTTP reaction plugin is already part of the locally built plugin bundle. Do
+not add an OCI plugin reference or enable `autoInstallPlugins`.
 
 In `server-config.yaml`, uncomment the `discord-alerts` block at the bottom,
-keeping it aligned with the dashboard reaction in the instance's `reactions`
-list. It subscribes to `high-risk-containers`; `added` and `updated` format
-`after.*`, and `deleted` formats `before.*`, into Discord's
+keeping it aligned with the `dashboard` reaction in the definition's
+`reactions`. It reads `high-risk-containers` and posts to `config.url`. Its
+`outputTemplates.routes` are keyed by the input's name: `added` and `updated`
+format `after.*`, and `deleted` formats `before.*`, into Discord's
 `{"content": "..."}` body. The update template also handles changes to a risk's
-reason or mitigation. `recoveryPolicy: strict` is the default;
-[step 5](#delivery-failure) shows what it does.
+reason or mitigation.
 
 ### 3. Restart Server with the webhook URL
 
@@ -502,12 +513,12 @@ python scripts/demo.py start
 {{< /tab >}}
 {{< /tabpane >}}
 
-The URL is read at startup; it is not stored in the file. The database rows
-and Pod images remain unchanged. With the reaction enabled, the READY check
-also requires it to be running, and `python3 scripts/demo.py graph` lists
-`discord-alerts` as a second reaction of `high-risk-containers`. The reaction
-sends only changes that happen after it starts: there is no message for
-`my-app-1`, which was already a finding.
+`url: ${env:DISCORD_WEBHOOK_URL}` reads the URL from the environment at each
+start; it is not stored in the file. The database rows and Pod images remain
+unchanged. `python3 scripts/demo.py graph` lists `discord-alerts` as a second
+reaction of `high-risk-containers`. Because the relay sends the Pods after
+Server starts, the reaction posts a detection message for `my-app-1` right
+away.
 
 ### 4. Observe an alert and resolution
 
@@ -552,67 +563,45 @@ python3 scripts/demo.py add-risk
 ```
 
 **my-app-2** appears on the dashboard as before, but its message cannot be
-delivered. Terminal 1 shows the reaction retrying and then stopping:
+delivered. Terminal 1 shows the graph retrying the same change, waiting longer
+each time:
 
 ```text
-WARN ... Transient HTTP request send error on attempt 1: error sending request for url (http://127.0.0.1:8390/); retrying
-WARN ... Transient HTTP request send error on attempt 2: error sending request for url (http://127.0.0.1:8390/); retrying
-ERROR ... Failed to process result: HTTP request failed after 3 attempts: error sending request for url (http://127.0.0.1:8390/)
-ERROR ... Delivery failed for query '445f4635-64b3-48c4-9218-18c85c58b6f9' (seq 3); stopping per Strict recovery policy — the result replays from the outbox on restart
+WARN ... Reaction <id> delivery attempt 1 failed; retrying the same input in 2.3s: transient delivery failure: ...
+WARN ... Reaction <id> delivery attempt 2 failed; retrying the same input in 5.2s: transient delivery failure: ...
 ```
 
-The sequence number depends on how many changes the query has produced. Check
-the reaction by opening this URL in a browser (use your API port if you changed
-it), or with `curl -s`:
+Check the reaction's status by opening this URL in a browser (use your API
+port if you changed it), or with `curl -s`:
 
 ```text
-http://localhost:8380/api/v1/instances/high-risk-containers-server/reactions/discord-alerts
+http://127.0.0.1:8380/api/v1/instances/high-risk-containers-server/reactions/discord-alerts/status
 ```
 
-It reports `"status":"Error"` with an `error_message` that ends in `HTTP
-delivery failed for query '445f4635-64b3-48c4-9218-18c85c58b6f9' (seq 3);
-stopped per recovery policy`. The dashboard reaction is still `Running`: one
-failed reaction does not stop the others.
+While deliveries fail it reports `"status":"Error"` with
+`"errorMessage":"... failed during handle: transient delivery failure"`. The
+dashboard reaction is still `Running`: one failing reaction does not stop the
+others.
 
-Start the receiver again in Terminal 3 (`python3 ../../scripts/webhook_receiver.py`),
-then start the reaction from Terminal 2:
-
-{{< tabpane persist="header" >}}
-{{< tab header="bash / zsh" lang="bash" >}}
-curl -s -X POST http://localhost:8380/api/v1/instances/high-risk-containers-server/reactions/discord-alerts/start
-{{< /tab >}}
-{{< tab header="PowerShell" lang="powershell" >}}
-Invoke-RestMethod -Method Post -Uri http://localhost:8380/api/v1/instances/high-risk-containers-server/reactions/discord-alerts/start
-{{< /tab >}}
-{{< /tabpane >}}
-
-```json
-{"success":true,"data":{"message":"Reaction started successfully"},"error":null}
-```
-
-The receiver immediately prints the detection message that failed, and the
-reaction is `Running` again. Run `python3 scripts/demo.py upgrade` and the
-resolution arrives as usual.
+Start the receiver again in Terminal 3
+(`python3 ../../scripts/webhook_receiver.py`). At the next retry the receiver
+prints the held messages in order (here the resolution from the reset, then the
+detection), and the reaction's status returns to `Running`. Nothing else is
+needed: run `python3 scripts/demo.py upgrade` and the resolution arrives as
+usual.
 
 How the reaction handles failures:
 
-- A request that cannot connect, or that gets a temporary error status (5xx,
-  408, 409, 425 or 429), is tried up to three times, with a short wait that
-  doubles between attempts.
-- If the last attempt fails, or the endpoint answers 401, 403 or 407,
-  `recoveryPolicy` decides. `strict` (the default) stops the reaction with an
-  `Error` status and keeps the undelivered change; starting the reaction sends
-  it and continues. Server does not start the reaction again by itself.
-  `auto_skip_gap` instead logs `Delivery failed ... skipping and advancing
-  checkpoint per AutoSkipGap recovery policy`, drops the change and keeps
-  running.
-- Any other 4xx response, such as 400 or 404, means the message can never be
-  accepted. The reaction logs `Permanent HTTP request failure with status ...;
-  dropping event` and keeps running under either policy.
+- A delivery that cannot connect, or that gets a temporary error, is a
+  transient failure: the graph keeps the change and retries the same input
+  with a growing wait, and the reaction delivers later changes only after it.
+- A response that says the message can never be accepted is a permanent
+  failure. `onPermanentFailure` decides: `stall` (the default) records a
+  failure on the reaction and stops that input; `skip` logs it and continues.
 
-The undelivered change is held in memory. If Server stops before you start the
-reaction, the message is lost, and the restarted reaction does not send it.
-Discord rejections appear in the Terminal 1 log in the same way.
+The held change is kept in memory. If Server stops before the receiver is back,
+the message is lost: after a restart the reaction only sees the findings the
+relay produces again.
 
 ## Clean Up {#cleanup}
 
@@ -634,22 +623,23 @@ removing that one stale lock file.
 
 ## What You Learned {#summary}
 
-- PostgreSQL CDC and a Kubernetes watch can maintain one live cross-system risk view.
+- PostgreSQL CDC and a Kubernetes watch, relayed into an HTTP source, can maintain one live cross-system risk view.
 - Unwind turns a nested container array into graph nodes; a query can publish a
   reusable, labeled inventory for downstream consumers.
 - Synthetic joins connect that inventory to risk records without glue code.
-- Dashboard and HTTP reactions share one maintained risk result set.
-- The HTTP reaction retries failed deliveries; with the default `strict`
-  recovery policy it stops with an `Error` status instead of losing a message,
-  and delivers the held message when you start it again.
-- Graph inspection (`demo.py graph` and the `computation` endpoint) shows how
-  components connect and which have failed or are waiting, while explicit
-  ownership and non-resetting startup keep the exercise safe to repeat.
+- Results leave the graph only through reactions: the SSE and HTTP reactions
+  share one maintained risk result set.
+- When a webhook is unreachable, the graph keeps the change and retries it, and
+  delivers the held messages in order once the endpoint is back.
+- Graph inspection (`demo.py graph`, from the instance's definition and runtime)
+  shows how components connect and their status, while explicit ownership and
+  non-resetting startup keep the exercise safe to repeat.
 
 ### Check your local run
 
-For a read-only comparison of both queries and the dashboard's row identities
-with actual PostgreSQL rows and Kubernetes Pod specs:
+For a read-only comparison of both queries (read through the `dashboard`
+reaction and a temporary SSE reaction for `pod-containers`) with actual
+PostgreSQL rows and Kubernetes Pod specs:
 
 ```bash
 python3 scripts/verify_demo.py
@@ -664,5 +654,5 @@ python3 scripts/verify_demo.py --exercise --output .runtime/flow-evidence.json
 python3 -m unittest discover -s scripts -p test_demo.py
 ```
 
-These checks use real source data and the live dashboard reaction. They do not
-prove external Discord delivery or exactly-once recovery.
+These checks use real source data and the live reactions. They do not prove
+external Discord delivery or exactly-once recovery.

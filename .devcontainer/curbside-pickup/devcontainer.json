@@ -25,6 +25,7 @@
     ],
     "forwardPorts": [
         8480,
+        8481,
         3000,
         3001,
         5742,
@@ -35,8 +36,12 @@
             "label": "Drasi Server API",
             "onAutoForward": "notify"
         },
+        "8481": {
+            "label": "Dashboard SSE reaction",
+            "onAutoForward": "silent"
+        },
         "3000": {
-            "label": "Curbside Pickup Dashboards",
+            "label": "Curbside Pickup Dashboard",
             "onAutoForward": "notify"
         },
         "3001": {
@@ -79,7 +84,7 @@
         "SERVER_PORT": "8480",
         "SERVER_HOST": "0.0.0.0",
         "DASHBOARD_PORT": "3000",
-        "DASHBOARD_HOST": "0.0.0.0",
+        "DASHBOARD_SSE_PORT": "8481",
         "WEBUI_HOST": "0.0.0.0",
         "WEBUI_PORT": "3001"
     }

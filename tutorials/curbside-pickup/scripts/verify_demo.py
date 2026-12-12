@@ -3,8 +3,10 @@
 """Exercise real curbside actions on an isolated disposable running demo."""
 
 import argparse
+import contextlib
 import json
 import os
+import socket
 import sys
 import time
 import urllib.request
@@ -12,32 +14,48 @@ import urllib.request
 import demo
 
 EVIDENCE = []
+# pickup-state feeds delivery and delay but is not on the dashboard; the check
+# reads it through a temporary SSE reaction of its own.
+PICKUP_PORT = None
+
+
+def request(path, method, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    with urllib.request.urlopen(urllib.request.Request(
+            demo.api_url() + "/" + path, data=data, method=method,
+            headers={"Content-Type": "application/json"}), timeout=60) as response:
+        return json.load(response)
+
+
+@contextlib.contextmanager
+def pickup_reaction():
+    global PICKUP_PORT
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        PICKUP_PORT = probe.getsockname()[1]
+    name = f"verify-pickup-{os.urandom(4).hex()}"
+    request("reactions", "POST", {
+        "name": name, "kind": "drasi.network/sse-reaction", "inputs": ["pickup-state"],
+        "config": {"host": "127.0.0.1", "port": PICKUP_PORT}})
+    try:
+        yield
+    finally:
+        request(f"reactions/{name}", "DELETE")
 
 
 def rows(query):
-    response = demo.get_json(
-        demo.api_url() + f"/queries/{demo.component_id(query)}/results")
-    if response.get("success") is not True:
-        raise RuntimeError(f"{query} results failed: {response}")
-    return response["data"]
-
-
-def canonical(values):
-    return sorted(json.dumps(value, sort_keys=True) for value in values)
+    if query == "pickup-state":
+        changes = demo.get_json(f"http://127.0.0.1:{PICKUP_PORT}/snapshot/pickup-state")
+    else:
+        changes = demo.snapshot(query)
+    keys = [change["identity"]["id"] for change in changes]
+    if len(keys) != len(set(keys)) or any(not isinstance(key, str) for key in keys):
+        raise RuntimeError(f"Invalid or duplicate row identities for {query}: {keys}")
+    return [change["after"] for change in changes]
 
 
 def snapshots():
-    values = {query: rows(query) for query in demo.QUERIES}
-    for query in demo.PANELS:
-        snapshot = demo.get_json(
-            f"http://127.0.0.1:{os.environ['DASHBOARD_PORT']}/api/queries/"
-            f"{demo.component_id(query)}/snapshot")
-        if canonical([row["v"] for row in snapshot["rows"]]) != canonical(values[query]):
-            raise RuntimeError(f"Dashboard {query} snapshot differs from query results")
-        keys = [row["k"] for row in snapshot["rows"]]
-        if len(keys) != len(set(keys)) or any(not isinstance(key, str) for key in keys):
-            raise RuntimeError(f"Invalid or duplicate dashboard row identities: {keys}")
-    return values
+    return {query: rows(query) for query in demo.QUERIES}
 
 
 def expect(name, counts, timeout=8):
@@ -77,6 +95,13 @@ def no_delay_for(seconds):
 def verify():
     demo.check_ownership()
     demo.check()
+    with pickup_reaction():
+        scenario()
+    # Removing the temporary reaction changes pickup-state's readers.
+    demo.wait_for(demo.check, "every component running again", 60)
+
+
+def scenario():
     demo.reset()
     expect("reset and six initial panels", (3, 0, 3, 0, 0, 0, 3))
     toggle("orders", "1")
@@ -134,7 +159,6 @@ def verify():
     expect("reinsert restores one delivery without duplicates", (2, 1, 2, 1, 1, 0, 3))
     demo.reset()
     expect("final reset", (3, 0, 3, 0, 0, 0, 3))
-    demo.check()
 
 
 def main():
@@ -146,7 +170,7 @@ def main():
     output = demo.state_dir() / "scenario-evidence.json"
     try:
         verify()
-    except (OSError, ValueError, KeyError, RuntimeError) as error:
+    except (OSError, ValueError, KeyError, RuntimeError, AssertionError) as error:
         EVIDENCE.append({"failure": str(error)})
         print(f"ERROR: {error}", file=sys.stderr)
         return 1

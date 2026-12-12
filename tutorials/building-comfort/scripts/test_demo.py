@@ -181,33 +181,32 @@ class DemoTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "exactly room"):
                 demo.set_room("missing", 70, 40, 10)
 
+    def runtime(self, names, **changes):
+        components = [{"name": name, "status": "Running"} for name in names]
+        return {"success": True, "data": dict({
+            "instanceId": demo.INSTANCE, "running": True, "revision": 1,
+            "components": components}, **changes)}
+
     def test_wrong_runtime_instance_rejected(self):
-        with patch.object(demo, "get_json", return_value={
-            "success": True, "data": {"instanceId": "wrong", "runtime": "computationGraph", "running": True},
-        }):
+        with patch.object(demo, "get_json", return_value=self.runtime(
+                demo.COMPONENTS, instanceId="wrong")):
             with self.assertRaisesRegex(RuntimeError, "Expected this instance"):
                 demo.check()
 
-    def test_readiness_includes_internal_source(self):
-        def components(names):
-            return {"success": True, "data": [
-                {
-                    "id": (demo.component_id(name) if name in demo.COMPONENT_IDS
-                           else "00000000-0000-4000-8000-000000000001"),
-                    "name": name,
-                    "status": "Running",
-                }
-                for name in names
-            ]}
-        responses = [
-            {"success": True, "data": {"instanceId": demo.INSTANCE, "runtime": "computationGraph", "running": True}},
-            components(["building-facilities", "__component_graph__"]),
-            components(demo.QUERIES),
-            components(["building-comfort-dashboard", "console-log"]),
-            [{"id": "building-comfort"}],
-        ]
-        with patch.object(demo, "get_json", side_effect=responses):
-            self.assertTrue(demo.check()["success"])
+    def test_readiness_requires_every_component_running(self):
+        owned = {"name": "drasi-server.live-view", "status": "Error", "owner": "drasi-server"}
+        ready = self.runtime(demo.COMPONENTS)
+        ready["data"]["components"].append(owned)
+        with patch.object(demo, "get_json", return_value=ready):
+            self.assertEqual(set(demo.check()["components"]), demo.COMPONENTS)
+        with patch.object(demo, "get_json", return_value=self.runtime(demo.COMPONENTS - {"dashboard"})):
+            with self.assertRaisesRegex(RuntimeError, "dashboard"):
+                demo.check()
+        starting = self.runtime(demo.COMPONENTS)
+        starting["data"]["components"][0]["status"] = "Starting"
+        with patch.object(demo, "get_json", return_value=starting):
+            with self.assertRaisesRegex(RuntimeError, "not running"):
+                demo.check()
 
     def test_result_check_rejects_missing_duplicate_and_wrong_rows(self):
         expected = [{"RoomId": "r", "ComfortLevel": 46}]
@@ -218,16 +217,22 @@ class DemoTests(unittest.TestCase):
     @unittest.skipUnless(yaml, "PyYAML is required to read server-config.yaml")
     def test_configuration_is_durable_and_logs_alert_fields(self):
         config = yaml.safe_load((Path(__file__).resolve().parents[1] / "server-config.yaml").read_text())
-        instance, = config["instances"]
-        self.assertTrue(instance["persistIndex"])
-        log = next(r for r in instance["reactions"] if r["name"] == "console-log")
+        entry, = config["instances"]
+        definition = entry["definition"]
+        self.assertEqual(definition["defaults"], {"storage": {"transformers": "durable"}})
+        self.assertEqual(definition["sources"]["building-facilities"]["storage"], "durable")
+        self.assertEqual(set(definition["transformers"]), set(demo.QUERIES))
+        self.assertEqual(demo.COMPONENTS, {*definition["sources"], *definition["transformers"],
+                                           *definition["reactions"]})
+        self.assertEqual(definition["reactions"]["dashboard"]["inputs"], list(demo.QUERIES))
+        log = definition["reactions"]["console-log"]
         fields = {"room-alert": "Room", "floor-alert": "Floor", "building-alert": "Building"}
-        self.assertEqual(set(log["routes"]), {demo.component_id(name) for name in fields})
+        self.assertEqual(log["inputs"], list(fields))
+        self.assertEqual(set(log["config"]["routes"]), set(fields))
         for name, prefix in fields.items():
-            for operation, template in log["routes"][demo.component_id(name)].items():
+            for operation, template in log["config"]["routes"][name].items():
                 image = "before" if operation == "deleted" else "after"
                 self.assertIn(f"{{{{{image}.{prefix}Name}}}}", template["template"])
-                self.assertNotIn("query_name", template["template"])
 
     def test_reference_uses_floor_average_not_room_weighting(self):
         rooms = [

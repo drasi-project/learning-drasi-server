@@ -20,7 +20,7 @@ and `mock-generator/...`, are relative to that folder.
 Use this layout; the guide does not clone repositories or switch branches:
 
 ```text
-computation-graph/
+workspace/
   drasi-core/
   drasi-server/
     dev-tools/react/
@@ -30,9 +30,10 @@ computation-graph/
     tutorials/trading/       # run this guide's commands here
 ```
 
-You will learn how one source can initialize and feed many queries, how to
-inspect the components of a Server instance as one connected graph, and how a
-query can build on another query's results instead of repeating its joins.
+You will learn how one source can initialize and feed many queries, how an
+application adds its own queries and reaction to a Server instance's graph
+definition, how to inspect that graph, and how a query can build on another
+query's results instead of repeating its joins.
 
 ## 1. Build the matching local application
 
@@ -51,11 +52,11 @@ these plugins from the local Core checkout:
 
 | Package | Role |
 | --- | --- |
-| `drasi-computation-transformer-query` | Runs the continuous queries |
-| `drasi-computation-source-postgres` | Streams PostgreSQL changes to the queries |
-| `drasi-computation-bootstrap-postgres` | Reads current PostgreSQL rows for each query's initial results |
-| `drasi-computation-source-http` | Receives simulated price updates over HTTP |
-| `drasi-computation-bootstrap-http` | Loads the initial prices from the Trading API |
+| `drasi-transformer-query` | Runs the continuous queries |
+| `drasi-source-postgres` | Streams PostgreSQL changes to the queries |
+| `drasi-bootstrap-postgres` | Reads current PostgreSQL rows for each query's initial results |
+| `drasi-source-http` | Receives simulated price updates over HTTP |
+| `drasi-bootstrap-http` | Loads the initial prices from the Trading API |
 | `drasi-reaction-sse` | Streams query result changes to the browser |
 
 The helper copies the plugins into a private folder under `.runtime/builds/`,
@@ -63,16 +64,12 @@ records their hashes and the checkout revisions, and refuses to start with
 missing or changed files. It never downloads released binaries or registry
 plugins. Rebuild after editing either checkout.
 
-The build also compiles the Server's `native-postgres` example, a generator
-for the application's component definitions, and the `@drasi/react` package in
-`drasi-server/dev-tools/react`. `app/scripts/export-native-recipe.ts` passes the
-eleven query definitions from `app/src/services/queries.ts`, with their inputs,
-joins and result settings, to the generator. The generator writes every
-component, connection and resource the application needs to
-`drasi-server/examples/trading/app/public/native-computation.json`, and the app
-installs that definition into Server when a run starts. Do not edit the file by
-hand. It contains generated component IDs that change with every build, so a
-build also changes this tracked file in your `drasi-server` checkout.
+The build also compiles the `@drasi/react` package in
+`drasi-server/dev-tools/react` and type-checks the app. Server starts the
+`trading-server` instance with only its sources, from
+`server/trading-sources-only.yaml`. The app declares its eleven queries in
+`app/src/services/queries.ts` and its SSE reaction in `app/src/drasi/config.ts`,
+and merges them into the instance's graph definition when a run starts.
 
 If a command reports missing Node or Python dependencies, install them for the
 Server example, then rerun the build:
@@ -98,18 +95,21 @@ python3 scripts/demo.py run
 
 The launcher starts a fresh PostgreSQL container loaded with the example's
 `database/init.sql`: **50 stocks, eight portfolio positions**, watchlist
-entries and the order tables. It then starts the Trading API, the local Server,
-the app's setup step (which installs the generated components into Server),
-the dashboard's Vite development server and the simulated price generator:
+entries and the order tables, plus the publications and replication slots the
+PostgreSQL sources use. It then starts the Trading API, the local Server with
+the instance's sources, the app's setup step (which merges the eleven queries
+and the SSE reaction into the instance's definition), the dashboard's Vite
+development server and the simulated price generator:
 
 ```text
 Ready: fresh PostgreSQL
 Ready: Trading API
 Ready: trading-server running
+Ready: Trading queries and SSE reaction running
 Ready: Trading dashboard
 
-Dashboard: http://127.0.0.1:54514
-Run directory: .../tutorials/trading/.runtime/run-y87kw6n3
+Dashboard: http://127.0.0.1:52892
+Run directory: .../tutorials/trading/.runtime/run-91ave95d
 Ctrl+C stops only this run and removes its disposable database. Logs are retained.
 ```
 
@@ -150,13 +150,15 @@ python3 scripts/demo.py verify .runtime/run-REPLACE-WITH-YOUR-RUN
 ```
 
 ```text
-All eleven queries running; full initial snapshots saved to .../.runtime/run-y87kw6n3/snapshots.json
+All eleven queries running; full initial snapshots saved to .../.runtime/run-91ave95d/snapshots.json
 ```
 
-This checks that `trading-server` is running, that all eleven queries are
-`Running`, and that their results contain all 50 prices, the eight positions
-and a single portfolio summary row. It saves every query's results to the run's
-`snapshots.json`. A healthy HTTP endpoint alone does not prove readiness.
+This checks that `trading-server` is running, that all eleven queries and the
+`sse-stream` reaction are `Running`, and that the query results contain all 50
+prices, the eight positions and a single portfolio summary row. It reads the
+results the way the dashboard does, from the reaction's snapshot of each query,
+and saves them to the run's `snapshots.json`. A healthy HTTP endpoint alone
+does not prove readiness.
 
 ## 3. Cause a database change and watch it arrive
 
@@ -175,7 +177,8 @@ an optimistic replacement of the query result.
 
 Reload the page. The app reads each query's current results again, so it shows
 current holdings and totals rather than accumulated history, and it connects to
-the components already installed instead of installing another copy.
+the queries and reaction already in the definition instead of adding another
+copy.
 Connection and request errors stay visible; **Retry connection** only retries
 the connection.
 
@@ -193,39 +196,39 @@ python3 scripts/demo.py graph .runtime/run-REPLACE-WITH-YOUR-RUN
 ```
 
 ```text
-Graph trading-server (Running)
+Graph trading-server (revision 2)
 
 Components:
-  postgres-broker            Source             Running
-  postgres-stocks            Source             Running
-  price-feed                 Source             Running
-  postgres-broker-bootstrap  BootstrapProvider  Running
-  postgres-stocks-bootstrap  BootstrapProvider  Running
-  price-feed-bootstrap       BootstrapProvider  Running
-  active-orders-query        Query              Running
+  postgres-broker-bootstrap  bootstrap provider  -
+  postgres-stocks-bootstrap  bootstrap provider  -
+  price-feed-bootstrap       bootstrap provider  -
+  postgres-broker            source              Running
+  postgres-stocks            source              Running
+  price-feed                 source              Running
+  active-orders-query        query               Running
   ...
-  watchlist-query            Query              Running
-  postgres-query-results     Sink               Running
-  sse-stream                 Reaction           Running
+  watchlist-query            query               Running
+  sse-stream                 reaction            Running
 
 Connections:
-  postgres-broker -> active-orders-query  (data + bootstrap)
-  ...
-  postgres-stocks -> portfolio-query  (data + bootstrap)
-  ...
-  price-feed -> portfolio-query  (data + bootstrap)
-  ...
   postgres-broker-bootstrap -> postgres-broker  (bootstrap)
   postgres-stocks-bootstrap -> postgres-stocks  (bootstrap)
   price-feed-bootstrap -> price-feed  (bootstrap)
-  active-orders-query -> postgres-query-results
+  postgres-broker -> active-orders-query
+  ...
+  postgres-stocks -> portfolio-query
+  ...
+  price-feed -> portfolio-query
+  ...
   active-orders-query -> sse-stream
   ...
 ```
 
-The command summarizes Server's graph inspection endpoint
-(`GET /api/v1/instances/trading-server/computation`); `...` marks lines
-left out here. Follow `price-feed` to see where one price goes:
+The command reads the instance's definition
+(`GET /api/v1/instances/trading-server/definition`) for the connections and its
+runtime (`GET .../runtime`) for each component's status; `...` marks lines left
+out here. Revision 2 is the definition after the app's merge; revision 1 held
+only the sources. Follow `price-feed` to see where one price goes:
 
 ```mermaid
 flowchart LR
@@ -241,39 +244,37 @@ flowchart LR
     Stocks --> Queries[Eleven queries]
     Broker --> Queries
     HTTP --> Queries
-    Queries --> Results[postgres-query-results]
     Queries --> SSE[sse-stream]
-    Results -. current results .-> UI[React dashboard]
-    SSE --> UI
+    SSE -. snapshots, then changes .-> UI[React dashboard]
     Queries --> Screener[Exercise: downstream alert queries]
 ```
 
 **Shared sources.** `postgres-stocks` reads the `stocks`, `portfolio` and
 `watchlist` tables and feeds seven queries; `postgres-broker` reads
-`limit_orders` and feeds the three order queries. Each uses a single
-replication slot for all of its queries, and the generated definition lists
-those queries so the source can track how far each one has read. You do not
-need a separate PostgreSQL source for each panel. `price-feed` receives price
-updates over HTTP and feeds the nine queries that use prices.
+`limit_orders` and feeds the three order queries. Each reads one replication
+slot that the database setup created (`slotOwnership: external`), whatever
+the number of queries. You do not need a separate PostgreSQL source for each
+panel. `price-feed` receives price updates over HTTP and feeds the nine
+queries that use prices.
 
-**Initial results.** Each source has its own bootstrap provider component.
-The PostgreSQL providers read the current rows; `price-feed-bootstrap` loads
-the price seed from the Trading API's `/api/initial-prices`. A provider feeds
-its source's bootstrap input, and the source passes a snapshot to each of its
-queries: that is the `bootstrap` half of `data + bootstrap`. A query that joins
-PostgreSQL rows with prices, such as `portfolio-query`, receives a snapshot
-from both sources, because the database alone cannot fill in a join that also
-needs prices.
+**Initial results.** Each source has its own bootstrap provider. The
+PostgreSQL providers read the current rows; `price-feed-bootstrap` loads the
+price seed from the Trading API's `/api/initial-prices`. A query that starts
+receives the current data of each of its sources before their later changes.
+A query that joins PostgreSQL rows with prices, such as `portfolio-query`,
+receives the current data of both sources, because the database alone cannot
+fill in a join that also needs prices.
 
-**Outputs.** Every query feeds two components. `postgres-query-results` keeps
-each query's current results for the results API
-(`GET /api/v1/instances/trading-server/queries/{id}/results`), which the
-dashboard reads first. `sse-stream`, the SSE reaction, then sends each change
-as a JSON message with `queryId`, `results` and `timestamp`; each entry in
-`results` has a `type` (`ADD`, `UPDATE` or `DELETE`) and the row's `data`,
-plus `before` and `after` values for updates.
+**Outputs.** Query results leave the graph only through reactions. Every query
+feeds `sse-stream`, the app's SSE reaction. For each query the dashboard reads
+the reaction's snapshot (`GET <sse>/snapshot/<query>`: the current rows, each
+as an `ADD` with the row in `after`), then applies the changes from its
+`/events` stream. Each event names its query in `output.alias` and carries a
+`sequence` number and `changes`, each with an `operation` (`ADD`, `REPLACE`,
+`PATCH` or `DELETE`), the row's `identity`, and `before` and `after` where the
+change has them.
 
-The app installs all eleven queries before prices start, and the price
+The app merges all eleven queries before prices start, and the price
 generator waits until they are all `Running`, so no query misses an update.
 The HTTP source cannot replay updates it has already accepted, and query state
 is kept in memory, so every run starts from a fresh database and fresh query
@@ -292,11 +293,12 @@ state.
 }
 ```
 
-`inputs` lists the upstream sources, queries or transformers: by name
-(`'price-feed'`), by ID (`{ id: '<uuid>' }`), or as an object that also selects
-an output port (`{ component: 'price-ticker-query', port: 'out' }`). A query's
-`result.label` sets the label of the nodes it publishes for downstream queries;
-the Trading queries keep the default label, `Result`.
+`inputs` lists the upstream sources or queries by name (`'price-feed'`).
+`app/src/drasi/config.ts` turns each declaration into a `drasi.query/indexed`
+entry of the instance's definition, and the app merges those entries and the
+`sse-stream` reaction with `PUT /api/v1/instances/trading-server/definition?mode=merge`.
+A query's `result.label` sets the label of the nodes it publishes for
+downstream queries; the Trading queries keep the default label, `Result`.
 
 Synthetic joins connect data from different sources without foreign keys:
 `HAS_PRICE` joins stock and price nodes on `symbol`, `OWNS_STOCK` joins
@@ -322,27 +324,27 @@ export TRADING_RUN="$PWD/.runtime/run-REPLACE-WITH-YOUR-RUN"
 python3 scripts/exercise.py "$TRADING_RUN"
 ```
 
-The exercise creates this query through the instance's REST API:
+The exercise adds this query with
+`POST /api/v1/instances/trading-server/queries`:
 
 ```json
 {
-  "id": "10461b0d-336b-4084-8cc9-1fd20c647c1a",
   "name": "tutorial-price-alerts",
-  "queryLanguage": "Cypher",
-  "query": "MATCH (p:Result) WHERE p.price > 200 RETURN p.symbol AS symbol, p.price AS price",
-  "inputs": [{"id": "adcf3898-5db4-4c1f-a5d4-207f1a85f277"}],
-  "result": {"label": "PriceAlert"},
-  "autoStart": true
+  "kind": "drasi.query/indexed",
+  "inputs": ["price-ticker-query"],
+  "config": {
+    "query": "MATCH (p:Result) WHERE p.price > 200 RETURN p.symbol AS symbol, p.price AS price",
+    "result": {"label": "PriceAlert"}
+  }
 }
 ```
 
-Its input is **the ticker query**, selected by ID, not another HTTP or
-PostgreSQL source. The exercise reads that ID from the run's `endpoints.json`;
-IDs change with every build, so yours differs from the one shown. The new
-query's first results must already include the qualifying stocks, before any
-new price arrives. A second query, `tutorial-price-alert-count`, reads the
+Its input is **the ticker query**, not another HTTP or PostgreSQL source. The
+new query's first results must already include the qualifying stocks, before
+any new price arrives. A second query, `tutorial-price-alert-count`, reads the
 `PriceAlert` nodes this query publishes and counts them, which shows the
-`result.label` setting at work.
+`result.label` setting at work. The exercise reads both queries' results
+through its own SSE reaction, `tutorial-exercise-stream`.
 
 The exercise temporarily adds AAPL to the watchlist through the Trading API if
 it is not already listed, then sends AAPL above the threshold and below it to
@@ -355,6 +357,7 @@ AAPL's seed price:
 Ready: temporary AAPL watchlist entry through real PostgreSQL CDC
 Ready: tutorial-price-alerts
 Ready: tutorial-price-alert-count
+Ready: tutorial-exercise-stream
 Ready: downstream snapshot without new price events
 Ready: AAPL 210.0: original dashboard calculations plus both downstream queries
 Observe the dashboard price, positions and market movers.
@@ -365,36 +368,37 @@ Ready: original watchlist restored through CDC
 Snapshot/live chaining verified; seed restored and exercise queries removed: .../chaining.json
 ```
 
-The two exercise queries and any watchlist entry it added are removed
-afterward; the eleven installed queries are unchanged. The results it observed
+The exercise reaction, the two exercise queries and any watchlist entry it
+added are removed afterward; the app's eleven queries are unchanged. The results it observed
 are saved in the run directory's `chaining.json`.
 
 The exercise queries read only the ticker query's results, so neither
-PostgreSQL source gains a query. To add a query to the installed set itself,
-change `app/src/services/queries.ts`, rebuild with `demo.py build` and start a
+PostgreSQL source gains a query. To add a query to the app's own set, change
+`app/src/services/queries.ts`, run `demo.py build` to type-check it, and start a
 fresh run.
 
 ## React integration and source map
 
 The dashboard uses the local `@drasi/react` package. `DrasiClient` is given
-the instance, the eleven query IDs and the SSE reaction. Each hook reads its
-query's current results and then applies live changes from the SSE stream;
-after a reconnect it reads the current results again, with a bounded number of
-retries. The app's `TradingProvider` installs the generated components only when
-connecting fails because a Trading query or the SSE reaction is missing,
-stopped or still starting; it then connects once more.
+the instance, the eleven query names and the SSE reaction. Each hook reads its
+query's current rows from the reaction's snapshot and then applies live
+changes from the SSE stream; after a reconnect it reads the snapshot again,
+with a bounded number of retries. The app's `TradingProvider` merges its
+queries and reaction into the instance's definition only when connecting fails
+because a Trading query or the SSE reaction is missing, stopped or still
+starting; it then connects once more. Before it writes, it checks every
+existing Trading entry and refuses to replace one that differs from its own.
 
 All application paths below are relative to `drasi-server/examples/trading`:
 
 | File | Responsibility |
 | --- | --- |
-| `server/trading-sources-only.yaml` | Server configuration with an empty instance; the app installs every component |
-| `server/trading-native-recipe.json` | Source settings read by the generator, with connection values from environment variables |
-| `app/scripts/export-native-recipe.ts` | Actual query definitions to native generator |
-| `app/public/native-computation.json` | Generated components, connections and resources (do not edit) |
+| `server/trading-sources-only.yaml` | Server configuration: the instance with its sources and bootstrap providers |
 | `app/src/services/queries.ts` | Eleven original projections and synthetic joins |
-| `app/src/drasi/TradingProvider.tsx` | Connects the dashboard; installs components when they are missing |
-| `app/src/drasi/ensureTradingResources.ts` | Checks and installs the complete set of components |
+| `app/src/drasi/config.ts` | The query entries and the SSE reaction the app merges into the definition |
+| `app/src/drasi/TradingProvider.tsx` | Connects the dashboard; merges the components when they are missing |
+| `app/src/drasi/ensureTradingResources.ts` | Checks and merges the complete set of components |
+| `app/scripts/qualify-setup.ts` | The launcher's setup step: the same merge, before the dashboard opens |
 | `app/src/services/TradingApi.ts` | Isolated simulated watchlist/portfolio/order API |
 | `mock-generator/trading_api.py` | Demo API and initial price endpoint |
 | `mock-generator/simple_price_generator.py` | Gated simulated price updates |
@@ -415,14 +419,13 @@ this tutorial's stale `.runtime/server.lock`. Never stop processes by name or
 another run's containers.
 
 **Browser connection:** use the newly printed URL and inspect its EventSource
-connection; an older dashboard can target a different run. The launcher
-disables Server's optional built-in UI, which the Trading dashboard does not
-use.
+connection; an older dashboard can target a different run. The page must be
+opened at the printed address: the SSE reaction allows only that origin.
 
 For a broader automated check, the Server repository has
-`examples/postgres/qualify-trading.py`. Give it the local build's Server,
-bundle generator and plugin directory, a new evidence directory, and a Python
-interpreter with the Trading API requirements. It uses an isolated Podman
+`examples/postgres/qualify-trading.py`. Give it the local build's Server
+(`--server`) and plugin directory (`--plugins`), a new evidence directory
+(`--evidence`), and a Python interpreter with the Trading API requirements. It uses an isolated Podman
 database, the app's setup step, joined snapshots, live database and price
 changes, rollback handling and the real SSE stream, with a smaller dataset than
 the 50-stock tutorial.

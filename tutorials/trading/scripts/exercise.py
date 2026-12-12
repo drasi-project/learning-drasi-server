@@ -11,23 +11,30 @@ import sys
 import time
 from urllib.parse import urlparse
 
-from demo import INSTANCE, STATE, command, component_id, request, runtime_ready, wait_for
+from demo import (INSTANCE, STATE, available_port, command, components, request, snapshot,
+                  trading_ready, wait_for)
+
+# The exercise's own SSE reaction, which serves the two exercise queries.
+EXERCISE_REACTION = "tutorial-exercise-stream"
 
 
-def definitions(components):
+def definitions():
+    """The two exercise queries, as bodies for the instance's queries collection."""
     alert = {
-        "id": component_id("tutorial-price-alerts"), "name": "tutorial-price-alerts",
-        "queryLanguage": "Cypher",
-        "query": "MATCH (p:Result) WHERE p.price > 200 RETURN p.symbol AS symbol, p.price AS price",
-        "inputs": [{"id": components["price-ticker-query"]}],
-        "result": {"label": "PriceAlert"}, "autoStart": True,
+        "name": "tutorial-price-alerts", "kind": "drasi.query/indexed",
+        "inputs": ["price-ticker-query"],
+        "config": {
+            "query": "MATCH (p:Result) WHERE p.price > 200 RETURN p.symbol AS symbol, p.price AS price",
+            "result": {"label": "PriceAlert"},
+        },
     }
     count = {
-        "id": component_id("tutorial-price-alert-count"), "name": "tutorial-price-alert-count",
-        "queryLanguage": "Cypher",
-        "query": "MATCH (p:PriceAlert) RETURN count(p) AS alertCount",
-        "inputs": [{"id": alert["id"]}],
-        "result": {"label": "PriceAlertCount"}, "autoStart": True,
+        "name": "tutorial-price-alert-count", "kind": "drasi.query/indexed",
+        "inputs": ["tutorial-price-alerts"],
+        "config": {
+            "query": "MATCH (p:PriceAlert) RETURN count(p) AS alertCount",
+            "result": {"label": "PriceAlertCount"},
+        },
     }
     return alert, count
 
@@ -52,40 +59,27 @@ def owned_run(work):
 def exercise(work):
     record = owned_run(work)
     urls = record["urls"]
-    components = record.get("components")
-    if not isinstance(components, dict):
-        raise ValueError("Run record does not contain authoritative component identities")
-    required = {
-        "price-feed", "price-ticker-query", "watchlist-query", "portfolio-query",
-        "portfolio-summary-query", "top-gainers-query", "top-losers-query",
-    }
-    if not required <= components.keys():
-        raise ValueError(f"Run record is missing component identities: {required - components.keys()}")
-    alert, count_query = definitions(components)
+    alert, count_query = definitions()
     api = urls["server"] + f"/api/v1/instances/{INSTANCE}"
-    if not runtime_ready(request(api + "/runtime")):
-        raise RuntimeError("The expected local trading-server is not running")
+    if not trading_ready(urls["server"]):
+        raise RuntimeError("The expected local trading-server is not running all its queries")
+    source_id = components(urls["server"])["price-feed"]["id"]
     seed = next(item for item in request(urls["api"] + "/api/initial-prices")["items"]
                 if item["properties"]["symbol"] == "AAPL")
     created = []
+    reaction = None
     added_watchlist = False
     changed_price = False
     observations = {}
 
     def rows(query):
-        body = request(api + f"/queries/{components[query]}/results")
-        if body.get("success") is not True or not isinstance(body.get("data"), list):
-            raise RuntimeError(f"Invalid snapshot for {query}")
-        return body["data"]
+        return snapshot(urls["sse"], query)
 
     def created_rows(definition):
-        body = request(api + f"/queries/{definition['id']}/results")
-        if body.get("success") is not True or not isinstance(body.get("data"), list):
-            raise RuntimeError(f"Invalid snapshot for {definition['name']}")
-        return body["data"]
+        return snapshot(reaction, definition["name"])
 
     def price(properties):
-        body = request(urls["source"] + f"/sources/{components['price-feed']}/events", {
+        body = request(urls["source"] + f"/sources/{source_id}/events", {
             "operation": "update", "timestamp": time.time_ns(),
             "element": {"type": "node", "id": seed["id"], "labels": ["stock_prices"],
                         "properties": properties},
@@ -95,6 +89,9 @@ def exercise(work):
 
     def has_apple(query, expected):
         return any(row.get("symbol") == "AAPL" and row.get("price") == expected for row in rows(query))
+
+    def status(name):
+        return components(urls["server"]).get(name, {}).get("status")
 
     try:
         baseline = [row for row in rows("price-ticker-query") if row["price"] > 200]
@@ -136,12 +133,22 @@ def exercise(work):
         if not original_views_match(seed["properties"]["price"]):
             raise RuntimeError("The original views are not at their seed values; start a fresh --no-prices run")
         for definition in (alert, count_query):
-            body = request(api + "/queries", definition)
+            body = request(api + "/queries", definition, method="POST")
             if body.get("success") is not True:
                 raise RuntimeError(f"Query creation failed: {body}")
-            created.append((definition["id"], definition["name"]))
-            wait_for(definition["name"], lambda: request(
-                api + f"/queries/{definition['id']}")["data"]["status"] == "Running")
+            created.append(definition["name"])
+            wait_for(definition["name"], lambda: status(definition["name"]) == "Running")
+        # Results leave the graph only through reactions: this one serves the two new queries.
+        port = available_port()
+        body = request(api + "/reactions", {
+            "name": EXERCISE_REACTION, "kind": "drasi.network/sse-reaction",
+            "inputs": [alert["name"], count_query["name"]],
+            "config": {"host": "127.0.0.1", "port": port},
+        }, method="POST")
+        if body.get("success") is not True:
+            raise RuntimeError(f"Reaction creation failed: {body}")
+        reaction = f"http://127.0.0.1:{port}"
+        wait_for(EXERCISE_REACTION, lambda: status(EXERCISE_REACTION) == "Running")
         expected = sorted((row["symbol"], row["price"]) for row in baseline)
         wait_for("downstream snapshot without new price events",
                  lambda: sorted((row["symbol"], row["price"]) for row in created_rows(alert))
@@ -188,12 +195,14 @@ def exercise(work):
                 price(seed["properties"])
             except (OSError, ValueError, RuntimeError) as error:
                 errors.append(error)
-        for query_id, query_name in reversed(created):
+        removals = ([("reactions", EXERCISE_REACTION)] if reaction else []) + [
+            ("queries", name) for name in reversed(created)]
+        for collection, query_name in removals:
             try:
-                body = request(api + f"/queries/{query_id}", method="DELETE")
+                body = request(api + f"/{collection}/{query_name}", method="DELETE")
                 if body.get("success") is not True:
                     raise RuntimeError(
-                        f"Failed to remove owned exercise query {query_name}: {body}")
+                        f"Failed to remove owned exercise component {query_name}: {body}")
             except (OSError, ValueError, RuntimeError) as error:
                 errors.append(error)
         if added_watchlist:
@@ -207,7 +216,8 @@ def exercise(work):
                 errors.append(error)
         if errors:
             raise ExceptionGroup("Trading exercise cleanup failed", errors)
-    print(f"Snapshot/live chaining verified; seed restored and exercise queries removed: {work / 'chaining.json'}")
+    print("Snapshot/live chaining verified; seed restored and exercise queries removed: "
+          f"{work / 'chaining.json'}")
 
 
 if __name__ == "__main__":
