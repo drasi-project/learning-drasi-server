@@ -71,13 +71,15 @@ def verified_build():
     return local_build().verified_build(STATE, PLUGINS)
 
 
-def server_config(port):
-    """The example's sources-only configuration, bound to loopback on `port`."""
+def server_config(port, app_origin):
+    """The example's sources-only configuration, bound to loopback on `port`,
+    allowing cross-origin requests only from the app at `app_origin`."""
     text = (EXAMPLE / "server/trading-sources-only.yaml").read_text()
     if "        id: trading-server\n" not in text or re.search(r"^      (transformers|reactions):", text, re.M):
         raise RuntimeError("Trading server configuration must declare only the trading-server sources")
     for pattern, value in ((r"^host: .*$", "host: 127.0.0.1"), (r"^port: .*$", f"port: {int(port)}"),
-                           (r"^persistConfig: .*$", "persistConfig: false")):
+                           (r"^persistConfig: .*$", "persistConfig: false"),
+                           (r"^corsAllowedOrigins: .*$", f"corsAllowedOrigins: [{json.dumps(app_origin)}]")):
         text, count = re.subn(pattern, value, text, flags=re.M)
         if count != 1:
             raise RuntimeError(f"Expected one top-level {value.split(':')[0]} setting in the Trading configuration")
@@ -228,7 +230,7 @@ def run(no_prices):
         start("trading-api", [sys.executable, EXAMPLE / "mock-generator/trading_api.py"])
         wait_for("Trading API", lambda: request(urls["api"] + "/health")["status"] == "healthy", children)
         config_path = work / "server.yaml"
-        config_path.write_text(server_config(ports["server"]))
+        config_path.write_text(server_config(ports["server"], urls["app"]))
         start("server", [binary, "--config", config_path, "--plugins-dir", plugins, "--skip-verification"])
         wait_for("trading-server running",
                  lambda: runtime_ready(request(urls["server"] + f"/api/v1/instances/{INSTANCE}/runtime")),

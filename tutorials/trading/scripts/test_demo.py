@@ -36,8 +36,9 @@ class TutorialContractTests(unittest.TestCase):
         self.assertEqual(len(demo.PLUGINS), len(set(demo.PLUGINS)))
 
     def test_server_config_binds_loopback_on_the_run_port(self):
-        text = demo.server_config(55100)
+        text = demo.server_config(55100, "http://127.0.0.1:55104")
         self.assertRegex(text, r"(?m)^host: 127\.0\.0\.1$")
+        self.assertRegex(text, r'(?m)^corsAllowedOrigins: \["http://127\.0\.0\.1:55104"\]$')
         self.assertRegex(text, r"(?m)^port: 55100$")
         self.assertRegex(text, r"(?m)^persistConfig: false$")
         self.assertNotRegex(text, r"(?m)^host: 0\.0\.0\.0$")
