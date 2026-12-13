@@ -50,10 +50,10 @@ GET {{instanceUrl}}/sources
 GET {{instanceUrl}}/sources/building-facilities/status
 
 ### List the queries
-GET {{instanceUrl}}/queries
+GET {{instanceUrl}}/continuous-models
 
 ### One query's definition entry
-GET {{instanceUrl}}/queries/room-comfort
+GET {{instanceUrl}}/continuous-models/room-comfort
 
 ### List the reactions
 GET {{instanceUrl}}/reactions

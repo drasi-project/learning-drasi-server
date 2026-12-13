@@ -56,7 +56,7 @@ instances:
         # Paired with my-postgres: it takes no settings and reads the Source's.
         my-postgres-bootstrap:
           kind: drasi.postgres/coordinated-changes-bootstrap
-      transformers:
+      continuousModels:
         all-messages:
           kind: drasi.query/indexed
           inputs: [my-postgres]

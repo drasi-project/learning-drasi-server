@@ -17,7 +17,7 @@ Accept: application/yaml
 GET {{api}}/sources/my-postgres/status
 
 ### Step 4: a query that reads the all-messages query
-POST {{api}}/queries
+POST {{api}}/continuous-models
 Content-Type: application/yaml
 
 < ./configs/hello-world-senders.yaml
@@ -32,13 +32,13 @@ Content-Type: application/yaml
 < ./configs/log-reaction.yaml
 
 ### Step 5: aggregation
-POST {{api}}/queries
+POST {{api}}/continuous-models
 Content-Type: application/yaml
 
 < ./configs/message-counts.yaml
 
 ### Step 6: source-based change timestamps
-POST {{api}}/queries
+POST {{api}}/continuous-models
 Content-Type: application/yaml
 
 < ./configs/inactive-senders.yaml
@@ -50,7 +50,7 @@ Content-Type: application/yaml
 < ./configs/location-tracker.yaml
 
 ### Join the query output with location data
-POST {{api}}/queries
+POST {{api}}/continuous-models
 Content-Type: application/yaml
 
 < ./configs/messages-with-location.yaml
@@ -73,7 +73,7 @@ Content-Type: application/json
 
 {"operation":"insert","element":{"type":"node","id":"carol","labels":["UserLocation"],"properties":{"name":"Carol","location":"Home Office","status":"online"}}}
 
-### Step 8: preview the edited export (defaults.storage.transformers: durable;
+### Step 8: preview the edited export (defaults.storage.continuousModels: durable;
 # the join with storage: memory). Adjust the run directory to your DRASI_RUN_ID.
 POST {{api}}/definition/preview
 Content-Type: application/yaml

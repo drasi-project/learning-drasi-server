@@ -23,10 +23,10 @@ instances:
       instance:
         id: getting-started-server
       defaults:
-        # Every transformer (query) keeps its indexes in the durable store
+        # Every continuous model (here, every query) keeps its indexes in the durable store
         # (Step 8), unless it names another store.
         storage:
-          transformers: durable
+          continuousModels: durable
       storage:
         # A durable store on disk (RocksDB, under the run directory's data/).
         # The PostgreSQL Source keeps its position in the change stream here,
@@ -66,7 +66,7 @@ instances:
         # Paired with my-postgres: it takes no settings and reads the Source's.
         my-postgres-bootstrap:
           kind: drasi.postgres/coordinated-changes-bootstrap
-      transformers:
+      continuousModels:
         all-messages:
           kind: drasi.query/indexed
           inputs: [my-postgres]

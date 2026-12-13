@@ -101,7 +101,7 @@ instances:
 # =============================================================================
 # Continuous Queries
 # =============================================================================
-      transformers:
+      continuousModels:
         # Normalize Pod container lists once and publish them as ContainerImage
         # nodes. Other queries can read them without another subscription or
         # unwind.

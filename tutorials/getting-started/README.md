@@ -25,7 +25,7 @@ code to write.
 **One graph definition describes the whole instance.** Drasi Server hosts
 DrasiLib instances, and each instance is described by one *graph definition*:
 a YAML document that lists its `sources`, `bootstrapProviders`,
-`transformers` (a continuous query is a transformer of kind
+`continuousModels` (a Continuous Query is a continuous model of kind
 `drasi.query/indexed`), `reactions` and `storage`. Each component is keyed by
 its name, and its `inputs` name the components it reads. Server builds the
 running graph from that definition, and every change you make through the API
@@ -80,7 +80,7 @@ python3 scripts/demo.py verify-build
 
 `build` compiles Server and six plugins: the PostgreSQL Source and its
 Bootstrap Provider, the HTTP Source, the Log and SSE Reactions, and
-`drasi-transformer-query`, which runs continuous queries
+`drasi-continuous-query`, which runs continuous queries
 (`drasi.query/indexed`). Server loads plugins only at startup and creates a
 query only when the query plugin is loaded. The query plugin includes the
 standard middleware and JQ support. The RocksDB store that the Source uses from
@@ -194,7 +194,7 @@ instances:
       bootstrapProviders:
         my-postgres-bootstrap:
           kind: drasi.postgres/coordinated-changes-bootstrap
-      transformers:
+      continuousModels:
         all-messages:
           kind: drasi.query/indexed
           inputs: [my-postgres]
@@ -287,7 +287,7 @@ The runtime response names the instance, whether it runs, the definition's
 ```json
 {"success":true,"data":{"instanceId":"getting-started-server","runtime":"computationGraph",
  "running":true,"revision":1,"converged":true,"components":[
-  {"name":"all-messages","id":"…","role":"query","status":"Running"},
+  {"name":"all-messages","id":"…","role":"continuousQuery","status":"Running"},
   {"name":"log-reaction","id":"…","role":"reaction","status":"Running"},
   {"name":"my-postgres","id":"…","role":"source","status":"Running"}]},"error":null}
 ```
@@ -391,7 +391,7 @@ an intermediate re-ingestion Source. `WHERE` filters the result; `RETURN`
 renames the fields to `Id` and `Sender`. In Terminal 2:
 
 ```bash
-curl --fail-with-body -X POST http://127.0.0.1:8180/api/v1/instances/getting-started-server/queries \
+curl --fail-with-body -X POST http://127.0.0.1:8180/api/v1/instances/getting-started-server/continuous-models \
   -H 'Content-Type: application/yaml' --data-binary @configs/hello-world-senders.yaml
 ```
 
@@ -441,8 +441,8 @@ Graph getting-started-server (revision 8)
 Components:
   my-postgres-bootstrap  bootstrap provider  -
   my-postgres            source              Running
-  all-messages           query               Running
-  hello-world-senders    query               Running
+  all-messages           continuous query    Running
+  hello-world-senders    continuous query    Running
   log-reaction           reaction            Running
 
 Connections:
@@ -501,7 +501,7 @@ The non-aggregate field `MessageText` defines each group. Drasi maintains
 reuses the same labeled message projection as the filter.
 
 ```bash
-curl --fail-with-body -X POST http://127.0.0.1:8180/api/v1/instances/getting-started-server/queries \
+curl --fail-with-body -X POST http://127.0.0.1:8180/api/v1/instances/getting-started-server/continuous-models \
   -H 'Content-Type: application/yaml' --data-binary @configs/message-counts.yaml
 python3 scripts/demo.py results message-counts
 ```
@@ -615,7 +615,7 @@ message also counts as activity; this is not a durable record of when somebody
 last sent a message, and deleting rows removes them from the calculation.
 
 ```bash
-curl --fail-with-body -X POST http://127.0.0.1:8180/api/v1/instances/getting-started-server/queries \
+curl --fail-with-body -X POST http://127.0.0.1:8180/api/v1/instances/getting-started-server/continuous-models \
   -H 'Content-Type: application/yaml' --data-binary @configs/inactive-senders.yaml
 ```
 
@@ -719,7 +719,7 @@ why it has to stay there when the other queries move to the durable store.
 Add it:
 
 ```bash
-curl --fail-with-body -X POST http://127.0.0.1:8180/api/v1/instances/getting-started-server/queries \
+curl --fail-with-body -X POST http://127.0.0.1:8180/api/v1/instances/getting-started-server/continuous-models \
   -H 'Content-Type: application/yaml' --data-binary @configs/messages-with-location.yaml
 python3 scripts/demo.py results messages-with-location
 ```
@@ -841,14 +841,14 @@ curl --fail-with-body -H 'Accept: application/yaml' \
 
 The export is in normal form: keys are sorted, comments are not kept, and
 values that equal their defaults are left out. Open the file and add
-`defaults` below `version: 1`, so every transformer keeps its state in the
+`defaults` below `version: 1`, so every continuous model (here, every query) keeps its state in the
 `durable` store:
 
 ```yaml
 version: 1
 defaults:
   storage:
-    transformers: durable
+    continuousModels: durable
 ```
 
 Before applying a change, you can ask Server what it would do. Preview it:
@@ -861,7 +861,7 @@ curl --fail-with-body -X POST \
 ```
 
 Server refuses it (`400`). The response's `issues` name the field,
-`transformers.messages-with-location.inputs[1].from`, and the rule, `M1.a`:
+`continuousModels.messages-with-location.inputs[1].from`, and the rule, `M1.a`:
 the durable join requires `restartableOutput` of `location-tracker`, which
 provides none. A durable query has to be able to ask each input, after a
 restart, for the changes it missed while Server was stopped. PostgreSQL can:
@@ -872,7 +872,7 @@ it while it runs, and numbers its changes again in each process. Server checks
 such requirements before it stores anything, so a refused apply changes
 nothing either.
 
-Keep the join in memory. Find `messages-with-location` under `transformers`
+Keep the join in memory. Find `messages-with-location` under `continuousModels`
 and give it the store that always exists, `memory`:
 
 ```yaml

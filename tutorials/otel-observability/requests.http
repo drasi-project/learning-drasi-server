@@ -63,7 +63,7 @@ GET {{instance}}/sources/k8s/status
 GET {{instance}}/sources/otel/status
 
 ### List the queries
-GET {{instance}}/queries
+GET {{instance}}/continuous-models
 
 ### List the reactions
 GET {{instance}}/reactions

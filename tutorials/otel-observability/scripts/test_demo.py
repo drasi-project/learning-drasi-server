@@ -173,7 +173,7 @@ class DemoTests(unittest.TestCase):
         ])
 
     def test_query_metrics_sum_phases_and_change_kinds_by_query_name(self):
-        common = 'component_kind="query",graph_id="g",instance_id="otel-observability-server"'
+        common = 'component_kind="continuousQuery",graph_id="g",instance_id="otel-observability-server"'
         text = "\n".join([
             "# TYPE drasi_query_results_emitted counter",
             f'drasi_component_info{{component_id="q1",{common},component_name="slo-alert"}} 1',
@@ -196,12 +196,12 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(reaction["inputs"], ["slo-alert-notices", "missing-heartbeat"])
         routes = reaction["config"]["outputTemplates"]["routes"]
         self.assertEqual(set(routes["slo-alert-notices"]), {"added", "updated", "deleted"})
-        notices = definition()["transformers"]["slo-alert-notices"]["config"]["query"]
+        notices = definition()["continuousModels"]["slo-alert-notices"]["config"]["query"]
         self.assertNotIn("latencyMs", notices)
 
     def test_helper_components_match_the_definition(self):
         graph = definition()
-        names = {*graph["sources"], *graph["transformers"], *graph["reactions"]}
+        names = {*graph["sources"], *graph["continuousModels"], *graph["reactions"]}
         self.assertEqual(demo.COMPONENTS, names)
         self.assertEqual(graph["reactions"]["dashboard"]["inputs"], list(demo.DASHBOARD))
         self.assertIn("autoInstallPlugins: false", (demo.TUTORIAL / "server-config.yaml").read_text())

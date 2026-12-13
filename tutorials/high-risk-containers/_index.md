@@ -113,7 +113,7 @@ python3 scripts/demo.py verify-build
 The shared builder compiles Server and these six plugins from your local
 Core checkout: `drasi-source-postgres`, `drasi-bootstrap-postgres`,
 `drasi-source-http`, `drasi-reaction-sse`, `drasi-reaction-http` and
-`drasi-transformer-query`. The last one runs the Cypher queries
+`drasi-continuous-query`. The last one runs the Cypher queries
 (`drasi.query/indexed`) and provides the `unwind` middleware used below. The builder records the checkout
 revisions and the hash of every file it builds, and copies the plugins into a
 private folder under `.runtime/`. Before each start the runner checks those
@@ -418,8 +418,8 @@ Components:
   devops-bootstrap      bootstrap provider  -
   devops                source              Running
   k8s                   source              Running
-  pod-containers        query               Running
-  high-risk-containers  query               Running
+  pod-containers        continuous query    Running
+  high-risk-containers  continuous query    Running
   dashboard             reaction            Running
 
 Connections:

@@ -114,7 +114,7 @@ RUSTUP_TOOLCHAIN=1.95.0 python3 scripts/demo.py build
 The build passes `--locked`, so Cargo uses the committed lockfiles. It builds
 Server and five plugins from the sibling Core checkout: the PostgreSQL source,
 the PostgreSQL bootstrap provider, the SSE reaction, the log reaction,
-and `drasi-transformer-query`, which runs the continuous queries
+and `drasi-continuous-query`, which runs the continuous queries
 (`drasi.query/indexed`). Server creates a query only when the query plugin is
 loaded. The query plugin includes the standard middleware and JQ support. The
 RocksDB store that keeps the queries' state is part of Server itself.
@@ -420,7 +420,7 @@ Reset all rooms when you are done: `python3 scripts/demo.py reset-room`.
 ## How It Works
 Everything you just ran is described by the single `server-config.yaml`. Its
 one instance, `building-comfort-server`, is described by a **graph
-definition**: named `storage`, `sources`, `bootstrapProviders`, `transformers`
+definition**: named `storage`, `sources`, `bootstrapProviders`, `continuousModels`
 (the six continuous queries) and `reactions`. Each component has a `kind`, the
 plugin that runs it, and a `config` that plugin validates. Its `inputs` name the
 components it reads; Server builds the connections from them, so you do not
@@ -436,7 +436,7 @@ storage:
       path: ./data/durable
 defaults:
   storage:
-    transformers: durable
+    continuousModels: durable
 
 sources:
   building-facilities:
@@ -671,12 +671,12 @@ Graph building-comfort-server (revision 1)
 Components:
   building-facilities-bootstrap  bootstrap provider  -
   building-facilities            source              Running
-  room-comfort                   query               Running
-  floor-comfort-level-calc       query               Running
-  room-alert                     query               Running
-  building-comfort-level-calc    query               Running
-  floor-alert                    query               Running
-  building-alert                 query               Running
+  room-comfort                   continuous query    Running
+  floor-comfort-level-calc       continuous query    Running
+  room-alert                     continuous query    Running
+  building-comfort-level-calc    continuous query    Running
+  floor-alert                    continuous query    Running
+  building-alert                 continuous query    Running
   console-log                    reaction            Running
   dashboard                      reaction            Running
 

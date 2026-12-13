@@ -28,7 +28,7 @@ class TutorialContractTests(unittest.TestCase):
         self.assertTrue((demo.APP / "scripts/qualify-setup.ts").is_file())
         self.assertEqual(demo.EXAMPLE, demo.LEARNING.parent / "drasi-server/examples/trading")
         self.assertEqual(set(demo.PLUGINS), {
-            "drasi-transformer-query",
+            "drasi-continuous-query",
             "drasi-source-postgres", "drasi-bootstrap-postgres",
             "drasi-source-http", "drasi-bootstrap-http",
             "drasi-reaction-sse",
@@ -47,7 +47,7 @@ class TutorialContractTests(unittest.TestCase):
         names = {*demo.TRADING_QUERY_NAMES, *demo.TRADING_SOURCE_NAMES, demo.TRADING_REACTION}
         def runtime(status=None, missing=None):
             items = [{"name": name, "id": name,
-                      "role": "query" if name in demo.TRADING_QUERY_NAMES else "source",
+                      "role": "continuousQuery" if name in demo.TRADING_QUERY_NAMES else "source",
                       "status": (status or {}).get(name, "Running")}
                      for name in names if name != missing]
             return {"success": True, "data": {"instanceId": demo.INSTANCE, "running": True,
@@ -137,7 +137,7 @@ class TutorialContractTests(unittest.TestCase):
             def listing(url, *args, **kwargs):
                 names = sorted({*demo.TRADING_SOURCE_NAMES, *demo.TRADING_QUERY_NAMES})
                 return {"success": True, "data": {"instanceId": demo.INSTANCE, "running": True, "components": [
-                    {"id": f"10000000-0000-4000-8000-{index:012d}", "name": name, "role": "query",
+                    {"id": f"10000000-0000-4000-8000-{index:012d}", "name": name, "role": "continuousQuery",
                      "status": "Running"}
                     for index, name in enumerate(names, 1)
                 ]}}

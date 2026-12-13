@@ -220,7 +220,7 @@ class DemoTests(unittest.TestCase):
         self.assertFalse(config["autoInstallPlugins"])
         definition = config["instances"][0]["definition"]
         self.assertEqual(definition["sources"]["k8s"]["kind"], "drasi.network/http-source")
-        queries = definition["transformers"]
+        queries = definition["continuousModels"]
         self.assertEqual(tuple(queries), demo.QUERIES)
         self.assertEqual(queries["pod-containers"]["inputs"],
                          [{"from": "k8s", "config": {"pipeline": ["extract-containers"]}}])

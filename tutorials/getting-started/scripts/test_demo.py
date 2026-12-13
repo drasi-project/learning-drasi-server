@@ -49,7 +49,7 @@ class TutorialTests(unittest.TestCase):
             self.assertEqual(definition["instance"]["id"], demo.INSTANCE)
             # The queries keep their indexes in memory until Step 8.
             self.assertNotIn("defaults", definition)
-            queries = definition["transformers"]
+            queries = definition["continuousModels"]
             self.assertEqual(list(queries), expected[:step - 2])
             for name, query in previous.items():
                 self.assertEqual(queries[name], query)
@@ -71,8 +71,8 @@ class TutorialTests(unittest.TestCase):
         self.assertEqual(complete["instances"][0]["configurationStore"], STORE)
         definition = complete["instances"][0]["definition"]
         # Step 8: durable query storage, except the join fed by the HTTP Source.
-        self.assertEqual(definition["defaults"], {"storage": {"transformers": "durable"}})
-        queries = definition["transformers"]
+        self.assertEqual(definition["defaults"], {"storage": {"continuousModels": "durable"}})
+        queries = definition["continuousModels"]
         self.assertEqual(list(queries), expected + ["messages-with-location"])
         self.assertEqual({name: q.get("storage") for name, q in queries.items()},
                          {name: None for name in expected} | {"messages-with-location": "memory"})

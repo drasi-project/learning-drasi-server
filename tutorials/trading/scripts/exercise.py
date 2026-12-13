@@ -133,7 +133,7 @@ def exercise(work):
         if not original_views_match(seed["properties"]["price"]):
             raise RuntimeError("The original views are not at their seed values; start a fresh --no-prices run")
         for definition in (alert, count_query):
-            body = request(api + "/queries", definition, method="POST")
+            body = request(api + "/continuous-models", definition, method="POST")
             if body.get("success") is not True:
                 raise RuntimeError(f"Query creation failed: {body}")
             created.append(definition["name"])
@@ -196,7 +196,7 @@ def exercise(work):
             except (OSError, ValueError, RuntimeError) as error:
                 errors.append(error)
         removals = ([("reactions", EXERCISE_REACTION)] if reaction else []) + [
-            ("queries", name) for name in reversed(created)]
+            ("continuous-models", name) for name in reversed(created)]
         for collection, query_name in removals:
             try:
                 body = request(api + f"/{collection}/{query_name}", method="DELETE")

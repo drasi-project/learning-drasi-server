@@ -125,7 +125,7 @@ instances:
 # =============================================================================
 # Continuous Queries
 # =============================================================================
-      transformers:
+      continuousModels:
         # Always-on view of the current deployment + live p99. Used by the
         # dashboard even when no SLO alert is firing.
         current-health:

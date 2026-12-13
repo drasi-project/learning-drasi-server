@@ -27,7 +27,7 @@ import local_build
 
 INSTANCE = "otel-observability-server"
 PLUGINS = (
-    "drasi-transformer-query",
+    "drasi-continuous-query",
     "drasi-source-postgres", "drasi-bootstrap-postgres", "drasi-source-http", "drasi-source-otel",
     "drasi-reaction-sse", "drasi-reaction-log", "drasi-reaction-http",
 )
@@ -396,7 +396,7 @@ def query_metrics(text):
         metric, value = match.group(1), float(match.group(3))
         labels = dict(re.findall(r'(\w+)="([^"]*)"', match.group(2)))
         if metric == "drasi_component_info":
-            if value == 1 and labels.get("component_kind") == "query":
+            if value == 1 and labels.get("component_kind") == "continuousQuery":
                 names[labels["component_id"]] = labels["component_name"]
             continue
         column = 0 if metric == "drasi_query_events_processed" else 1

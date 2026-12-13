@@ -12,7 +12,7 @@ DEFINITION = {
     "sources": {"my-postgres": {"kind": "drasi.postgres/changes",
                                 "bootstrap": {"provider": "my-postgres-bootstrap"}}},
     "bootstrapProviders": {"my-postgres-bootstrap": {"kind": "drasi.postgres/coordinated-changes-bootstrap"}},
-    "transformers": {
+    "continuousModels": {
         "message-counts": {"kind": "drasi.query/indexed", "inputs": ["all-messages"]},
         "all-messages": {"kind": "drasi.query/indexed", "inputs": [{"from": "my-postgres"}]},
     },
@@ -29,8 +29,8 @@ def runtime(*components):
 
 RUNTIME = runtime(
     ("my-postgres", "source", "Running", {}),
-    ("all-messages", "query", "Running", {}),
-    ("message-counts", "query", "Error", {}),
+    ("all-messages", "continuousQuery", "Running", {}),
+    ("message-counts", "continuousQuery", "Error", {}),
     ("log-reaction", "reaction", "Running", {}),
     ("drasi-server.live-view", "reaction", "Running", {"owner": "drasi-server"}),
 )
@@ -39,7 +39,7 @@ RUNTIME = runtime(
 class GraphViewTests(unittest.TestCase):
     def test_connections_follow_inputs_and_bootstrap_providers(self):
         components, edges = graph_view.summarize(DEFINITION, RUNTIME)
-        self.assertEqual(components["all-messages"], ("query", "Running"))
+        self.assertEqual(components["all-messages"], ("continuous query", "Running"))
         self.assertEqual(components["my-postgres-bootstrap"], ("bootstrap provider", "-"))
         self.assertNotIn("drasi-server.live-view", components)
         self.assertEqual(edges, {
@@ -57,14 +57,14 @@ class GraphViewTests(unittest.TestCase):
                  not line.startswith("  (") and "->" not in line]
         self.assertEqual(names, ["my-postgres-bootstrap", "my-postgres", "all-messages",
                                  "message-counts", "log-reaction"])
-        self.assertIn("message-counts         query               Error", text)
+        self.assertIn("message-counts         continuous query    Error", text)
         self.assertIn("(1 Server-owned component(s) hidden)", text)
         self.assertIn("  my-postgres-bootstrap -> my-postgres  (bootstrap)", text)
         self.assertIn("  message-counts -> log-reaction\n", text + "\n")
 
     def test_a_component_not_yet_running_has_no_status(self):
         text = graph_view.render(DEFINITION, runtime(), None)
-        self.assertIn("all-messages           transformer         -", text)
+        self.assertIn("all-messages           continuous model    -", text)
 
 
 if __name__ == "__main__":

@@ -25,7 +25,7 @@ import local_build
 
 INSTANCE = "curbside-pickup-server"
 PLUGINS = (
-    "drasi-transformer-query",
+    "drasi-continuous-query",
     "drasi-source-postgres", "drasi-bootstrap-postgres",
     "drasi-source-mysql", "drasi-bootstrap-mysql", "drasi-reaction-sse",
 )

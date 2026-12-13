@@ -37,7 +37,7 @@ TRADING_QUERY_NAMES = {
 }
 TRADING_SOURCE_NAMES = {"postgres-stocks", "postgres-broker", "price-feed"}
 PLUGINS = (
-    "drasi-transformer-query",
+    "drasi-continuous-query",
     "drasi-source-postgres", "drasi-bootstrap-postgres",
     "drasi-source-http", "drasi-bootstrap-http", "drasi-reaction-sse",
 )
@@ -75,7 +75,7 @@ def server_config(port, app_origin):
     """The example's sources-only configuration, bound to loopback on `port`,
     allowing cross-origin requests only from the app at `app_origin`."""
     text = (EXAMPLE / "server/trading-sources-only.yaml").read_text()
-    if "        id: trading-server\n" not in text or re.search(r"^      (transformers|reactions):", text, re.M):
+    if "        id: trading-server\n" not in text or re.search(r"^      (continuousModels|reactions):", text, re.M):
         raise RuntimeError("Trading server configuration must declare only the trading-server sources")
     for pattern, value in ((r"^host: .*$", "host: 127.0.0.1"), (r"^port: .*$", f"port: {int(port)}"),
                            (r"^persistConfig: .*$", "persistConfig: false"),
@@ -133,7 +133,7 @@ def components(server_url):
 def trading_ready(server_url):
     """True once the app's queries and SSE reaction are merged and every query runs."""
     current = components(server_url)
-    queries = {name for name, item in current.items() if item["role"] == "query"}
+    queries = {name for name, item in current.items() if item["role"] == "continuousQuery"}
     failed = sorted(name for name in queries if current[name]["status"] == "Error")
     if failed:
         raise RuntimeError(f"Trading queries failed: {failed}")

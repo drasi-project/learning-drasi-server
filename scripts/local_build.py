@@ -104,7 +104,7 @@ def build(state, plugins, server_repo=None):
         shutil.copy2(target / "debug" / binary, files["server"])
         for package in plugins:
             features = "dynamic-plugin"
-            if package == "drasi-transformer-query":
+            if package == "drasi-continuous-query":
                 # Query middleware belongs to the plugin, not the Server process.
                 features += ",middleware-jq"
             name = prefix + package.replace("-", "_") + extension

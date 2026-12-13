@@ -66,7 +66,7 @@ instances:
             path: ./data/durable
       defaults:
         storage:
-          transformers: durable
+          continuousModels: durable
 
 # =============================================================================
 # Sources
@@ -142,7 +142,7 @@ instances:
 #   - delivery          : matched orders - ready AND at the curbside
 #   - delay             : delayed orders - at the curbside too long while not ready
 # pickup-state declares PICKUP_BY once and emits Pickup nodes for both decisions.
-      transformers:
+      continuousModels:
         # orders-preparing: orders still being prepared (status != 'ready'). As
         # soon as an order becomes 'ready' it drops out of this result and
         # appears in orders-ready - so the order visibly moves between tables.

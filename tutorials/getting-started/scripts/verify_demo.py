@@ -265,7 +265,7 @@ def main():
             assert line in output, f"Missing Log Reaction line {line!r}"
         passed("step 3: insert/update/delete in the Log Reaction and over SSE, one row identity")
 
-        add("queries", "hello-world-senders")
+        add("continuous-models", "hello-world-senders")
         try:
             demo.api("reactions/log-reaction", method="PUT",
                      yaml=(demo.TUTORIAL / "configs/log-reaction.yaml").read_text())
@@ -289,7 +289,7 @@ def main():
         (directory / "graph-step-4.txt").write_text(view + "\n")
         passed("step 4: chained query from the upstream's current rows; reaction recreated; graph")
 
-        add("queries", "message-counts")
+        add("continuous-models", "message-counts")
         wait_for("Hello World count 2", lambda: selected("message-counts", MessageText="Hello World", Count=2))
         with Stream("message-counts", directory) as stream:
             demo.sql("""INSERT INTO "Message" ("From","Message") VALUES ('Eve','Hello World');""")
@@ -304,7 +304,7 @@ def main():
         assert "Snapshot of query 'message-counts': 4 current row(s)" in cli, cli
         passed("step 5: snapshot, then count transitions 2 -> 3 -> 2 over SSE")
 
-        add("queries", "inactive-senders")
+        add("continuous-models", "inactive-senders")
         with Stream("inactive-senders", directory) as stream:
             wait_for("Alice initial inactivity", lambda: selected("inactive-senders", MessageFrom="Alice"), 60)
             for message in ("About to go inactive", "Active again"):
@@ -319,7 +319,7 @@ def main():
         passed("step 6: two active/idle cycles with the 20-second timer")
 
         add("sources", "location-tracker")
-        add("queries", "messages-with-location")
+        add("continuous-models", "messages-with-location")
         assert not demo.snapshot("messages-with-location"), "Join has rows before any location"
         demo.push(json.loads((demo.TUTORIAL / "configs/locations.json").read_text()))
         wait_for("initial Brian join", lambda: selected("messages-with-location", Sender="Brian Kernighan",
@@ -350,13 +350,13 @@ def main():
         exported = exported_definition()
         (directory / "definition.yaml").write_text(exported)
         durable = edit(exported, "version: 1\n",
-                       "version: 1\ndefaults:\n  storage:\n    transformers: durable\n")
+                       "version: 1\ndefaults:\n  storage:\n    continuousModels: durable\n")
         # A durable join is refused before anything is stored: the HTTP Source
         # cannot replay what the join would miss across a restart.
         for method, path in (("POST", "definition/preview"), ("PUT", "definition")):
             refused = refusal(path, durable, method)
             assert issues(refused) == [
-                ("transformers.messages-with-location.inputs[1].from", "M1.a")], refused
+                ("continuousModels.messages-with-location.inputs[1].from", "M1.a")], refused
         assert demo.api("runtime")["revision"] == before["revision"], "a refused change was stored"
         durable = edit(durable, "  messages-with-location:\n",
                        "  messages-with-location:\n    storage: memory\n")
@@ -374,7 +374,7 @@ def main():
         assert {item["name"]: item["id"] for item in after["components"]
                 if not item.get("owner")} == ids, "a component's ID changed"
         exported = exported_definition()
-        assert "defaults:\n  storage:\n    transformers: durable\n" in exported, exported
+        assert "defaults:\n  storage:\n    continuousModels: durable\n" in exported, exported
         wait_for("rebuilt filter", lambda: selected("hello-world-senders", Sender="Alice")
                  and selected("hello-world-senders", Sender="Brian Kernighan"))
         assert not demo.snapshot("messages-with-location"), "The rebuilt in-memory join kept HTTP data"

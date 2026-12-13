@@ -9,14 +9,17 @@ Tutorial helpers pass the `data` of `GET /api/v1/instances/<instance>/definition
 itself, such as its live-view reaction, are counted but not listed.
 """
 
+import re
+
 SECTIONS = (
     ("bootstrapProviders", "bootstrap provider"),
     ("sources", "source"),
-    ("transformers", "transformer"),
+    ("continuousModels", "continuous model"),
     ("reactions", "reaction"),
     ("services", "service"),
 )
-ROLE_ORDER = ("bootstrap provider", "source", "transformer", "query", "reaction", "service")
+ROLE_ORDER = ("bootstrap provider", "source", "continuous model", "continuous query", "reaction",
+              "service")
 
 
 def _producer(entry, names):
@@ -28,15 +31,20 @@ def _producer(entry, names):
     return entry.rsplit(".", 1)[0] if "." in entry else entry
 
 
+def _words(role):
+    """A runtime role in words: `continuousQuery` is `continuous query`."""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", role).lower()
+
+
 def summarize(definition, runtime):
-    """Return ({name: (role, status)}, {(producer, consumer): kinds})."""
+    """Return ({name: (role, status)}, {(producer, subscriber): kinds})."""
     statuses = {item["name"]: item for item in runtime.get("components", [])}
     components = {}
     for section, role in SECTIONS:
         for name in definition.get(section) or {}:
             observed = statuses.get(name, {})
-            # The runtime calls a transformer that runs a continuous query a query.
-            components[name] = (observed.get("role", role).replace("_", " "),
+            # The runtime reports a Continuous Query as `continuousQuery`.
+            components[name] = (_words(observed.get("role", role)),
                                 observed.get("status", "-"))
     edges = {}
     for section, _ in SECTIONS:

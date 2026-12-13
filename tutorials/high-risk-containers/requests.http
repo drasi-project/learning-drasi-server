@@ -53,7 +53,7 @@ GET {{instance}}/sources/devops/status
 GET {{instance}}/sources/k8s/status
 
 ### List the queries
-GET {{instance}}/queries
+GET {{instance}}/continuous-models
 
 ### List the reactions
 GET {{instance}}/reactions

@@ -219,10 +219,10 @@ class DemoTests(unittest.TestCase):
         config = yaml.safe_load((Path(__file__).resolve().parents[1] / "server-config.yaml").read_text())
         entry, = config["instances"]
         definition = entry["definition"]
-        self.assertEqual(definition["defaults"], {"storage": {"transformers": "durable"}})
+        self.assertEqual(definition["defaults"], {"storage": {"continuousModels": "durable"}})
         self.assertEqual(definition["sources"]["building-facilities"]["storage"], "durable")
-        self.assertEqual(set(definition["transformers"]), set(demo.QUERIES))
-        self.assertEqual(demo.COMPONENTS, {*definition["sources"], *definition["transformers"],
+        self.assertEqual(set(definition["continuousModels"]), set(demo.QUERIES))
+        self.assertEqual(demo.COMPONENTS, {*definition["sources"], *definition["continuousModels"],
                                            *definition["reactions"]})
         self.assertEqual(definition["reactions"]["dashboard"]["inputs"], list(demo.QUERIES))
         log = definition["reactions"]["console-log"]

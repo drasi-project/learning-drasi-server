@@ -25,7 +25,7 @@ INSTANCE = "getting-started-server"
 REQUIRED = {"my-postgres", "all-messages", "log-reaction"}
 QUERY_NAME = re.compile(r"[a-z][a-z0-9-]*")
 PLUGINS = (
-    "drasi-transformer-query",
+    "drasi-continuous-query",
     "drasi-source-postgres", "drasi-bootstrap-postgres",
     "drasi-reaction-log", "drasi-reaction-sse", "drasi-source-http",
 )
@@ -272,7 +272,7 @@ def snapshot(query, timeout=60):
 def viewer():
     """Serve the live results page for every query, through a temporary SSE reaction."""
     import live_viewer
-    queries = sorted(name for name, entry in (api("definition").get("transformers") or {}).items()
+    queries = sorted(name for name, entry in (api("definition").get("continuousModels") or {}).items()
                      if entry["kind"] == "drasi.query/indexed")
     page = int(os.environ["VIEWER_PORT"])
     free_port(page)

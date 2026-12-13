@@ -77,7 +77,7 @@ python scripts/demo.py build
 {{< /tab >}}
 {{< /tabpane >}}
 
-The shared source-build helper builds Server and six plugins: the PostgreSQL and MySQL sources, their bootstrap providers, the SSE reaction, and `drasi-transformer-query`, which runs the continuous queries (`drasi.query/indexed`). Server creates a query only when the query plugin is loaded; the RocksDB store that keeps the queries' state is part of Server itself. The helper records provenance and artifact hashes in `.runtime/build.json` and copies the complete build into a private, content-addressed bundle. Startup verifies that bundle; it does not search `PATH`, reuse an old `bin/`, or load the global plugin cache. Rebuild after changing Server or Core.
+The shared source-build helper builds Server and six plugins: the PostgreSQL and MySQL sources, their bootstrap providers, the SSE reaction, and `drasi-continuous-query`, which runs the continuous queries (`drasi.query/indexed`). Server creates a query only when the query plugin is loaded; the RocksDB store that keeps the queries' state is part of Server itself. The helper records provenance and artifact hashes in `.runtime/build.json` and copies the complete build into a private, content-addressed bundle. Startup verifies that bundle; it does not search `PATH`, reuse an old `bin/`, or load the global plugin cache. Rebuild after changing Server or Core.
 
 Build dependencies may need to be fetched the first time. For an already provisioned offline workspace, set `CARGO_NET_OFFLINE=true`. Serialize builds when sharing a Cargo target directory with another tutorial or agent.
 
@@ -300,13 +300,13 @@ Components:
   retail-ops-bootstrap    bootstrap provider  -
   physical-ops            source              Running
   retail-ops              source              Running
-  orders-preparing        query               Running
-  orders-ready            query               Running
-  pickup-state            query               Running
-  vehicles-curbside       query               Running
-  vehicles-parking        query               Running
-  delay                   query               Running
-  delivery                query               Running
+  orders-preparing        continuous query    Running
+  orders-ready            continuous query    Running
+  pickup-state            continuous query    Running
+  vehicles-curbside       continuous query    Running
+  vehicles-parking        continuous query    Running
+  delay                   continuous query    Running
+  delivery                continuous query    Running
   dashboard               reaction            Running
 
 Connections:

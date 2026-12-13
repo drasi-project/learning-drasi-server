@@ -43,7 +43,7 @@ library from the shared Cargo target. Rebuild after changing Core or Server.
 The SSE CLI has its own [source-build and verification helper](tutorials/sse-cli)
 so callers use this repository's CLI, not a similarly named Server example.
 
-Every Server tutorial includes `drasi-transformer-query` in its plugin set. That plugin runs continuous queries: Server loads it before it
+Every Server tutorial includes `drasi-continuous-query` in its plugin set. That plugin runs continuous queries: Server loads it before it
 creates any query, and query creation fails without it. The shared builder
 enables the plugin's standard middleware and JQ support. Rebuilding only Server
 is not sufficient. SSE CLI is a client of an existing running tutorial, not

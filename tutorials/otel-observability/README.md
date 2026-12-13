@@ -78,7 +78,7 @@ Server's `drasi-lib` dependency must point at the sibling `drasi-core/lib`.
 The helper never clones a repository, changes branches, downloads a released
 Server, or installs registry plugins. It builds Server and the PostgreSQL, HTTP
 source, OTel, SSE, log, HTTP reaction and query plugins together. The query
-plugin, `drasi-transformer-query`, runs every continuous query and provides the
+plugin, `drasi-continuous-query`, runs every continuous query and provides the
 `promote` middleware used below.
 
 Install the Server/Core build prerequisites documented in those repositories
@@ -247,13 +247,13 @@ Components:
   k8s                   source              Running
   otel                  source              Running
   slo                   source              Running
-  checkout-heartbeat    query               Running
-  current-health        query               Running
-  service-dependencies  query               Running
-  checkout-health       query               Running
-  missing-heartbeat     query               Running
-  slo-alert             query               Running
-  slo-alert-notices     query               Running
+  checkout-heartbeat    continuous query    Running
+  current-health        continuous query    Running
+  service-dependencies  continuous query    Running
+  checkout-health       continuous query    Running
+  missing-heartbeat     continuous query    Running
+  slo-alert             continuous query    Running
+  slo-alert-notices     continuous query    Running
   console-log           reaction            Running
   dashboard             reaction            Running
 

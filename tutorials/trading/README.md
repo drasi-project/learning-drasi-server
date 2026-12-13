@@ -52,7 +52,7 @@ these plugins from the local Core checkout:
 
 | Package | Role |
 | --- | --- |
-| `drasi-transformer-query` | Runs the continuous queries |
+| `drasi-continuous-query` | Runs the continuous queries |
 | `drasi-source-postgres` | Streams PostgreSQL changes to the queries |
 | `drasi-bootstrap-postgres` | Reads current PostgreSQL rows for each query's initial results |
 | `drasi-source-http` | Receives simulated price updates over HTTP |
@@ -205,9 +205,9 @@ Components:
   postgres-broker            source              Running
   postgres-stocks            source              Running
   price-feed                 source              Running
-  active-orders-query        query               Running
+  active-orders-query        continuous query    Running
   ...
-  watchlist-query            query               Running
+  watchlist-query            continuous query    Running
   sse-stream                 reaction            Running
 
 Connections:
@@ -325,7 +325,7 @@ python3 scripts/exercise.py "$TRADING_RUN"
 ```
 
 The exercise adds this query with
-`POST /api/v1/instances/trading-server/queries`:
+`POST /api/v1/instances/trading-server/continuous-models`:
 
 ```json
 {

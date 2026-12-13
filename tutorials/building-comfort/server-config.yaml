@@ -59,7 +59,7 @@ instances:
             path: ./data/durable
       defaults:
         storage:
-          transformers: durable
+          continuousModels: durable
 
 # =============================================================================
 # Source
@@ -107,7 +107,7 @@ instances:
 #   PART_OF_BUILDING : Floor.building_id -> Building.id
 # Its result nodes feed floor averages, then building averages. Each alert
 # query reads the corresponding level's result nodes.
-      transformers:
+      continuousModels:
         # Query 1: shared room comfort and hierarchy for rollups, alerts and display.
         room-comfort:
           kind: drasi.query/indexed
