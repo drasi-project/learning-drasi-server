@@ -4,13 +4,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 if [ ! -f "$REPO_ROOT/../drasi-server/Cargo.toml" ] || [ ! -f "$REPO_ROOT/../drasi-core/lib/Cargo.toml" ]; then
-    echo "Existing sibling drasi-server and drasi-core checkouts are required; no release fallback."
+    echo "Sibling drasi-server and drasi-core checkouts are required."
+    echo 'Clone drasi-core and drasi-server beside learning-drasi-server on the matching branch first; see "Getting Drasi Server" in README.md.'
     exit 1
 fi
 
 sudo apt-get update
 sudo apt-get install -y build-essential cmake clang libclang-dev pkg-config \
-    libjq-dev libssl-dev protobuf-compiler python3 postgresql-client
+    libjq-dev libonig-dev libssl-dev protobuf-compiler python3 postgresql-client
 
 case "$(uname -m)" in
     x86_64) architecture=amd64; checksum=dbaa79a76ace7f4ca230a1ff41dc7d8a5036a8ad0309e9c54f9bf3836dbe853e ;;

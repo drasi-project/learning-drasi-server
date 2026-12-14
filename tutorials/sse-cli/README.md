@@ -10,30 +10,22 @@ Drasi Server only through reactions, so the CLI adds one for you:
 - **Existing endpoint** (`--sse-url`): observe an SSE endpoint that already
   exists, without changing the server.
 
-This helper is built from this repository and runs against the Server and
-plugins built from your local checkouts, not a released binary or Server's
-separate `examples/sse-cli`. It prints the JSON the endpoint sends, without
+This helper is built from this repository, not from Server's separate
+`examples/sse-cli`. It prints the JSON the endpoint sends, without
 converting it.
 
 ## Build the local helper
 
-Use the existing sibling checkouts:
+Drasi Server is built from source for these tutorials; follow
+[Getting Drasi Server](../../README.md#getting-drasi-server) to install the
+prerequisites and clone the three repositories side by side on the matching
+branch. Then build and start a Server instance with a running query and the
+`drasi-reaction-sse` plugin, for example with the
+[Getting Started tutorial](../getting-started). The instance must accept new
+reactions through the API (Server must not be read-only).
 
-```text
-workspace/
-  drasi-core/
-  drasi-server/
-  learning-drasi-server/
-```
-
-Build Server and its matching local `drasi-reaction-sse` plugin using the
-[Getting Started tutorial](../getting-started). Do not mix downloaded plugins
-with the local Server/Core build. The instance and query must already be
-running, and the instance must accept new reactions through the API (Server
-must not be read-only).
-
-The helper needs Python 3, `rustup`, Rust `1.95.0`, and the dependencies from its
-committed Cargo lockfile in the local Cargo cache. From `learning-drasi-server/`:
+The helper needs Python 3, `rustup` and Rust `1.95.0`. From
+`learning-drasi-server/`:
 
 ```bash
 python3 tutorials/sse-cli/scripts/build.py \
@@ -46,11 +38,12 @@ python3 tutorials/sse-cli/scripts/build.py \
   --verify-only
 ```
 
-The builder runs only this tutorial's manifest with `--offline --locked -j 1`.
-It defaults to `../drasi-server/target` and the debug profile; `--target-dir`,
+The builder first runs `cargo fetch --locked` for this tutorial's manifest,
+which downloads only the crate versions its committed `Cargo.lock` names, and
+then builds that manifest with `--offline --locked -j 1`. It defaults to
+`../drasi-server/target` and the debug profile; `--target-dir`,
 `--profile release`, and `--toolchain` are explicit overrides. It does not
-download a toolchain, dependencies, released CLI, Server, or plugins. A missing
-toolchain/cache is an error: prepare that prerequisite explicitly, then rerun.
+install a toolchain: a missing toolchain is an error.
 Coordinate access to the shared target directory when other builds are running.
 Do not inherit a cross-compilation target into a local build.
 

@@ -32,31 +32,26 @@ A small **operations console** stands in for the two teams. You click its button
 - Run commands from `tutorials/curbside-pickup/`.
 - One foreground command runs Server and the operations console. You drive changes in your browser.
 - Default ports: API `8480`, dashboard SSE reaction `8481`, dashboard page `3000`, console `3001`, PostgreSQL `5742`, MySQL `3309`.
-- This tutorial uses the existing sibling `drasi-server/` and `drasi-core/` checkouts. It does not download released Drasi binaries or plugins, clone repositories, or switch branches.
+- This tutorial builds Drasi Server and its plugins from the sibling `drasi-server/` and `drasi-core/` checkouts; see [Getting Drasi Server](../../README.md#getting-drasi-server).
 {{% /alert %}}
 
 ## Step 1 of 4: Set Up Your Environment {#setup}
 
-The workspace must contain these three existing checkouts:
-
-```text
-workspace/
-  drasi-core/
-  drasi-server/
-  learning-drasi-server/
-```
-
-Server must reference `../drasi-core/lib` as a local path dependency. Use the matching versions already checked out in this workspace. A Server binary alone is insufficient: its **six dynamic plugins** must be rebuilt against the same local Core/SDK.
+This tutorial runs Drasi Server built from source. Follow
+[Getting Drasi Server](../../README.md#getting-drasi-server) to install the
+prerequisites and clone `drasi-core`, `drasi-server` and
+`learning-drasi-server` side by side on the matching branch. The tutorial
+builds Server and its **six plugins** from those checkouts.
 
 ### Option A: Local Dev Container
 
 Open `learning-drasi-server` in VS Code, run **Reopen in Container**, and choose **Drasi Server - Curbside Pickup Tutorial**. The configuration mounts the parent workspace so the existing Core and Server checkouts are visible. Setup installs build prerequisites, Podman/Compose and the console dependencies, then builds matching local Server and plugins.
 
-The container opens in this tutorial directory. Continue to [Step 2](#run). A Codespace created from only `learning-drasi-server` does **not** provide the required sibling sources; setup fails explicitly rather than downloading a different Drasi release.
+The container opens in this tutorial directory. Continue to [Step 2](#run). A Codespace created from only `learning-drasi-server` does **not** provide the Core and Server sources, and setup stops with an error.
 
 ### Option B: Run Locally
 
-You need **Podman with a working Compose provider**, **Python 3.11+**, **Node.js 18+ with npm**, and **Rust 1.95.0** with the native build dependencies required by the local Server/Core checkouts. On macOS or Windows, start your Podman machine first. On Windows, use a supported Rust native toolchain, or WSL with the same sibling checkout layout.
+Besides the prerequisites in [Getting Drasi Server](../../README.md#getting-drasi-server), you need **Podman with a working Compose provider** and **Node.js 18+ with npm**. On macOS or Windows, start your Podman machine first. On Windows, use a supported Rust native toolchain, or WSL with the same sibling checkout layout.
 
 From `learning-drasi-server`, enter the tutorial and build:
 

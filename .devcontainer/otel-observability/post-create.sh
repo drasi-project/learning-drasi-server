@@ -6,14 +6,14 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TUTORIAL_DIR="$REPO_ROOT/tutorials/otel-observability"
 
 if [ ! -f "$REPO_ROOT/../drasi-server/Cargo.toml" ] || [ ! -f "$REPO_ROOT/../drasi-core/lib/Cargo.toml" ]; then
-    echo "OTel Observability requires existing sibling drasi-server and drasi-core checkouts."
-    echo "Open the local parent-mounted dev container; no release download or clone fallback is used."
+    echo "OTel Observability requires sibling drasi-server and drasi-core checkouts."
+    echo 'Clone drasi-core and drasi-server beside learning-drasi-server on the matching branch first; see "Getting Drasi Server" in README.md.'
     exit 1
 fi
 
 sudo apt-get update
 sudo apt-get install -y build-essential cmake clang libclang-dev pkg-config \
-    libjq-dev libssl-dev protobuf-compiler python3 curl postgresql-client
+    libjq-dev libonig-dev libssl-dev protobuf-compiler python3 curl postgresql-client
 
 if ! command -v k3d >/dev/null 2>&1; then
     case "$(uname -m)" in

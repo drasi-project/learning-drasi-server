@@ -44,8 +44,11 @@ jobs:
           TAG="${{ steps.tag.outputs.value }}"
           ARCHIVE="drasi-tutorials-${TAG}.zip"
 
-          zip -r "$ARCHIVE" tutorials/ \
-            -x 'tutorials/**/target/*'
+          # The tutorial helpers use the repository-level scripts/, and
+          # README.md explains how to get and build Drasi Server beside them.
+          zip -r "$ARCHIVE" README.md LICENSE scripts/ tutorials/ \
+            -x '*/target/*' '*/.runtime/*' '*/node_modules/*' '*/bin/*' \
+               '*/__pycache__/*' '*/.env'
 
           echo "file=$ARCHIVE" >> "$GITHUB_OUTPUT"
           ls -lh "$ARCHIVE"

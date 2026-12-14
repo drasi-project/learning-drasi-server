@@ -61,6 +61,9 @@ GET {{instance}}/reactions
 ### The optional webhook reaction's status (after enabling it)
 GET {{instance}}/reactions/discord-alerts/status
 
+### The optional webhook reaction's latest log entries, such as failed delivery attempts
+GET {{instance}}/reactions/discord-alerts/logs?limit=3
+
 ### ==========================================================================
 ### Results, through the dashboard SSE reaction
 ### ==========================================================================

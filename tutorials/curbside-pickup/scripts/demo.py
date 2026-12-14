@@ -193,7 +193,8 @@ def reset():
     check_ownership()
     print(postgres("UPDATE orders SET status='preparing';"))
     print(mysql("UPDATE vehicles SET location='Parking';"))
-    print("Reset complete: Preparing/Parking list the rows; Ready/Curbside/Matched/Delayed clear.")
+    print("Reset complete: orders-preparing and vehicles-parking list every row; "
+          "orders-ready, vehicles-curbside, delivery and delay are empty.")
 
 
 def cleanup(volumes=False):

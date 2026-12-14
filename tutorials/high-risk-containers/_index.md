@@ -56,21 +56,13 @@ pipeline.
 
 ## Step 1 of 4: Set Up Your Environment {#setup}
 
-### Existing local checkouts
+### Get Drasi Server
 
-Use this directory layout, with matching versions already checked out:
-
-```text
-workspace/
-  drasi-core/
-  drasi-server/
-  learning-drasi-server/
-```
-
-Server must depend on the sibling `drasi-core/lib` by path. This tutorial does
-not clone repositories, switch branches, download a released Drasi binary, or
-install registry plugins. A released Server or an old plugin cache is not a
-substitute for a matching local build.
+This tutorial builds Drasi Server and its plugins from source. Follow
+[Getting Drasi Server](../../README.md#getting-drasi-server) to place the
+`drasi-core`, `drasi-server` and `learning-drasi-server` checkouts side by
+side on the matching branch and to install the build prerequisites. This
+tutorial also needs **Podman**, **k3d** and **kubectl**.
 
 ### Option A: Local dev container
 
@@ -86,10 +78,10 @@ host workflow below defaults to Podman.
 
 ### Option B: Run on the host
 
-Install Python 3.11+, the Rust toolchain named by the local checkouts (currently
-1.95.0), the Server/Core native build prerequisites, **Podman**, **k3d** and
-**kubectl**. Start a rootful Podman machine if your host needs one. k3d requires
-Podman's Docker-compatible API, not just the `podman` CLI.
+Install Python 3.11+, the build prerequisites from
+[Getting Drasi Server](../../README.md#getting-drasi-server), **Podman**,
+**k3d** and **kubectl**. Start a rootful Podman machine if your host needs one.
+k3d requires Podman's Docker-compatible API, not just the `podman` CLI.
 
 On macOS, inspect the socket and set it for these terminal sessions:
 
@@ -110,11 +102,12 @@ python3 scripts/demo.py build
 python3 scripts/demo.py verify-build
 ```
 
-The shared builder compiles Server and these six plugins from your local
-Core checkout: `drasi-source-postgres`, `drasi-bootstrap-postgres`,
-`drasi-source-http`, `drasi-reaction-sse`, `drasi-reaction-http` and
-`drasi-continuous-query`. The last one runs the Cypher queries
-(`drasi.query/indexed`) and provides the `unwind` middleware used below. The builder records the checkout
+The tutorial's helper builds Server and these six plugins from your
+`drasi-core` checkout with the shared `scripts/local_build.py`:
+`drasi-source-postgres`, `drasi-bootstrap-postgres`, `drasi-source-http`,
+`drasi-reaction-sse`, `drasi-reaction-http` and `drasi-continuous-query`. The
+last one runs the Continuous Queries (`drasi.query/indexed`) and provides the
+`unwind` middleware used below. The builder records the checkout
 revisions and the hash of every file it builds, and copies the plugins into a
 private folder under `.runtime/`. Before each start the runner checks those
 hashes, and Server loads plugins only from that folder, not from `PATH`,
@@ -122,8 +115,7 @@ hashes, and Server loads plugins only from that folder, not from `PATH`,
 only for this local build.
 
 Re-run `build` after changing either checkout, with this tutorial's Server
-stopped. `scripts/download.sh` and `scripts/download.ps1` run the same local
-build; they do not download released binaries.
+stopped. `scripts/download.sh` and `scripts/download.ps1` run the same build.
 
 ## Step 2 of 4: Run the Demo {#run}
 
@@ -309,7 +301,10 @@ bootstrap provider. The quoted, PascalCase `"RiskyImage"` table and `"Image"`,
 `"Reason"` and `"Mitigation"` columns match the labels and properties in the
 query. `REPLICA IDENTITY FULL` supplies old values for deletes/updates; the
 primary key preserves identity. The source creates and owns its replication
-slot and keeps its position in the `durable` store.
+slot and keeps its position in the `durable` store, under its component ID.
+`predictableComponentIds: true` on the instance in `server-config.yaml` gives
+it the same ID at every start, so after a restart it resumes from that
+position.
 
 `k8s` is an HTTP source (`drasi.network/http-source`) on the loopback address.
 The relay sends it one event per Pod change: `insert` when a Pod appears,
@@ -416,16 +411,16 @@ Graph high-risk-containers-server (revision 1)
 
 Components:
   devops-bootstrap      bootstrap provider  -
-  devops                source              Running
   k8s                   source              Running
+  devops                source              Running
   pod-containers        continuous query    Running
   high-risk-containers  continuous query    Running
   dashboard             reaction            Running
 
 Connections:
   devops-bootstrap -> devops  (bootstrap)
-  devops -> high-risk-containers
   k8s -> pod-containers
+  devops -> high-risk-containers
   pod-containers -> high-risk-containers
   high-risk-containers -> dashboard
 ```
@@ -552,7 +547,7 @@ The local receiver prints both (the namespace is your run ID):
 The same pattern works with other webhook endpoints by changing the URL and
 templates.
 
-### 5. Take the receiver offline {#delivery-failure}
+### 5. Take the receiver offline {#5-take-the-receiver-offline}
 
 This step needs the local receiver. In Terminal 2, run
 `python3 scripts/demo.py reset`, then stop the receiver with Ctrl+C in
@@ -564,31 +559,32 @@ python3 scripts/demo.py add-risk
 
 **my-app-2** appears on the dashboard as before, but its message cannot be
 delivered. Terminal 1 shows the graph retrying the same change, waiting longer
-each time:
+each time, up to about half a minute:
 
 ```text
-WARN ... Reaction <id> delivery attempt 1 failed; retrying the same input in 2.3s: transient delivery failure: ...
-WARN ... Reaction <id> delivery attempt 2 failed; retrying the same input in 5.2s: transient delivery failure: ...
+WARN ... Reaction <id> delivery attempt 1 failed; retrying the same input in 142.85088ms: transient delivery failure: ...
+WARN ... Reaction <id> delivery attempt 2 failed; retrying the same input in 330.394401ms: transient delivery failure: ...
+WARN ... Reaction <id> delivery attempt 3 failed; retrying the same input in 677.152333ms: transient delivery failure: ...
 ```
 
-Check the reaction's status by opening this URL in a browser (use your API
-port if you changed it), or with `curl -s`:
+The reaction's log keeps the same lines. Open this URL in a browser (use your
+API port if you changed it), or read it with `curl -s`:
 
 ```text
-http://127.0.0.1:8380/api/v1/instances/high-risk-containers-server/reactions/discord-alerts/status
+http://127.0.0.1:8380/api/v1/instances/high-risk-containers-server/reactions/discord-alerts/logs?limit=3
 ```
 
-While deliveries fail it reports `"status":"Error"` with
-`"errorMessage":"... failed during handle: transient delivery failure"`. The
-dashboard reaction is still `Running`: one failing reaction does not stop the
-others.
+Each entry is one failed attempt (`"level":"Warn"`, `"message":"Reaction ...
+delivery attempt 3 failed; retrying the same input in ..."`). Retrying a
+delivery is not a failure of the reaction: its status
+(`.../reactions/discord-alerts/status`) stays `Running`, and so does the
+dashboard reaction's. One failing destination does not stop the others.
 
 Start the receiver again in Terminal 3
 (`python3 ../../scripts/webhook_receiver.py`). At the next retry the receiver
-prints the held messages in order (here the resolution from the reset, then the
-detection), and the reaction's status returns to `Running`. Nothing else is
-needed: run `python3 scripts/demo.py upgrade` and the resolution arrives as
-usual.
+prints the held detection message for **my-app-2**, and the reaction's log
+shows no further failed attempts. Nothing else is needed: run
+`python3 scripts/demo.py upgrade` and the resolution arrives as usual.
 
 How the reaction handles failures:
 

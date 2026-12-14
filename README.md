@@ -15,49 +15,103 @@ Hands-on tutorials for [Drasi Server](https://github.com/drasi-project/drasi-ser
 | [SSE CLI](tutorials/sse-cli) | Watch a running query's current rows and changes through a temporary SSE reaction, or observe an existing SSE endpoint |
 
 Follow the README in each tutorial for its exact build, run and exercise
-sequence. The tutorials build Drasi Server and its plugins from your local
-source checkouts; they do not use released Drasi binaries or download plugins.
+sequence. Every tutorial starts from the same local Drasi Server build,
+described in [Getting Drasi Server](#getting-drasi-server).
 
-## Local source layout
+<!-- temporary: source-build -->
+<a id="getting-drasi-server"></a>
 
-Keep the complete repositories beside one another:
+## Getting Drasi Server
+
+> [!IMPORTANT]
+> **Temporary: build Drasi Server from source.** Drasi Server and its plugins
+> will be published as downloadable binaries and crates. Until then, download
+> the source of Drasi Server, Drasi Core and these tutorials, and build the
+> Server and the plugins each tutorial uses on your own machine, as below.
+> This section will be replaced when the published binaries are available.
+
+**1. Install the prerequisites.**
+
+- Git, and the Rust toolchain **1.95.0** through
+  [rustup](https://rustup.rs/) (`rustup toolchain install 1.95.0`; Drasi
+  Server's `rust-toolchain.toml` names it).
+- The native build dependencies: a C/C++ compiler, `pkg-config`, CMake,
+  Clang/libclang, OpenSSL, jq with oniguruma, and `protoc`.
+  - Debian or Ubuntu: `sudo apt-get install build-essential pkg-config cmake clang libclang-dev libssl-dev libjq-dev libonig-dev protobuf-compiler`
+  - macOS (Homebrew): `brew install cmake pkgconf jq oniguruma openssl protobuf`,
+    then `export JQ_LIB_DIR="$(brew --prefix)/lib"` before building.
+  - Windows: use WSL2 with the Debian or Ubuntu packages.
+- Python **3.11** or newer; every tutorial's helper is a Python script.
+- **Podman** for the tutorials' databases and services (start the Podman
+  machine first on macOS and Windows). Curbside Pickup also needs a Compose
+  provider for Podman; High Risk Containers and OTel Observability also need
+  `kubectl` and `k3d`.
+- **Node.js** with npm for the web applications: 22 or 24 for Trading, 18 or
+  newer for the Curbside Pickup console and this documentation site.
+
+The first build compiles Drasi Server and several plugins and can take a long
+time and several gigabytes of disk space.
+
+**2. Clone the three repositories side by side, on the matching branch.**
+
+```bash
+mkdir drasi && cd drasi
+for repository in drasi-core drasi-server learning-drasi-server; do
+  git clone --branch agentofreality-parallel-computation-graph-recovery \
+    "https://github.com/drasi-project/$repository.git"
+done
+```
 
 ```text
-workspace/
+drasi/
   drasi-core/
   drasi-server/
   learning-drasi-server/
 ```
 
-Check out matching branches of the three repositories. Server must use the
-sibling `drasi-core/lib` dependency. The helpers never clone, switch branches,
-or substitute a release build. Tutorial folders are not standalone ZIP
-distributions: keep repository-level `scripts/` and the matching sibling
-checkouts available.
+Drasi Server builds against the sibling `drasi-core/` checkout (its
+`drasi-lib` dependency is the path `../drasi-core/lib`), and the tutorials
+expect the Server and plugins of that same branch, so check out the same
+branch in all three. If you already have the checkouts, run
+`git checkout agentofreality-parallel-computation-graph-recovery` in each.
 
-Most tutorial helpers share [`scripts/local_build.py`](scripts/local_build.py).
-It builds Server and the tutorial's exact Core plugin packages, copies them
-into a private content-addressed bundle, and records their hashes and source
-revisions. Startup verifies that bundle rather than choosing an arbitrary
-library from the shared Cargo target. Rebuild after changing Core or Server.
-The SSE CLI has its own [source-build and verification helper](tutorials/sse-cli)
-so callers use this repository's CLI, not a similarly named Server example.
+**3. Build with the tutorial's helper.** Each tutorial's own setup step runs
+its build command from its folder, for example:
 
-Every Server tutorial includes `drasi-continuous-query` in its plugin set. That plugin runs continuous queries: Server loads it before it
-creates any query, and query creation fails without it. The shared builder
-enables the plugin's standard middleware and JQ support. Rebuilding only Server
-is not sufficient. SSE CLI is a client of an existing running tutorial, not
-another query host.
+```bash
+cd learning-drasi-server/tutorials/getting-started
+python3 scripts/demo.py build
+```
 
-Use the documented Rust toolchain (currently 1.95.0), Python 3.11 or newer, and
-the native dependencies listed by the tutorial. Builds pass `--locked`, so Cargo
-uses the lockfiles committed in `drasi-server` and `drasi-core` and does not
-change them.
+The helpers share [`scripts/local_build.py`](scripts/local_build.py). It runs
+`cargo build --locked` for the `drasi-server` binary in `../drasi-server`, then
+for each Core plugin package the tutorial needs (with the `dynamic-plugin`
+feature) in `../drasi-core`, copies the Server and those plugins into a private,
+content-addressed bundle under the tutorial's `.runtime/` folder, and records
+their hashes and the source revisions in `build.json`. Every start verifies
+that bundle and starts Server with `--plugins-dir` pointing at it and
+`--skip-verification`, because the locally built plugins are not signed.
+Cargo writes to `../drasi-server/target` unless you set `CARGO_TARGET_DIR`;
+builds that share a target run one at a time. Rebuild after you change
+`drasi-core` or `drasi-server`.
+
+Every tutorial's plugin set includes `drasi-continuous-query`, the plugin that
+runs Continuous Queries (`drasi.query/indexed`), built with its standard
+middleware and JQ support. The [SSE CLI](tutorials/sse-cli) has its own build
+helper, `tutorials/sse-cli/scripts/build.py`.
+
+The helpers never clone repositories or switch branches. Tutorial folders are
+not standalone: keep the repository-level `scripts/` and the sibling
+checkouts.
+<!-- /temporary: source-build -->
+
+## How the tutorials are built
 
 Each tutorial's `server-config.yaml` holds one graph definition per instance:
-its sources, bootstrap providers, queries and reactions, and how they connect.
-Query results leave Drasi only through reactions, so the tutorials read them
-through SSE reactions. Shared helpers in [`scripts/`](scripts):
+its sources, bootstrap providers, continuous models (the tutorials' Continuous
+Queries), reactions and stores, and how they connect. Query results leave
+Drasi only through reactions, so the tutorials read them through Log and SSE
+reactions. Shared helpers in [`scripts/`](scripts):
 
 - [`graph_view.py`](scripts/graph_view.py) prints the components and
   connections of a running instance from its definition
@@ -85,8 +139,7 @@ node --test scripts/test_viewer.cjs
 
 Tutorials use Podman for local infrastructure. Kubernetes scenarios also need
 the documented `kubectl` and `k3d` tools; a dev container is not proof that its
-container engine or Kubernetes prerequisites work on every host. If sharing
-`drasi-server/target`, run Rust/plugin builds one at a time.
+container engine or Kubernetes prerequisites work on every host.
 
 ## Run in a Dev Container
 
@@ -102,10 +155,10 @@ From the repository root:
 	- **Drasi Server - OTel Observability Tutorial**
 4. Follow the README in the matching tutorial folder.
 
-The source-based configurations require the sibling repositories above. A
-Codespace containing only `learning-drasi-server` is not the complete setup;
-prepare the matching source layout and infrastructure rather than falling
-back to release downloads.
+Each configuration mounts the parent directory of `learning-drasi-server`, so
+clone the three repositories side by side first, as in
+[Getting Drasi Server](#getting-drasi-server). A Codespace containing only
+`learning-drasi-server` does not have the Server and Core sources.
 
 ## Documentation Site
 

@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
-echo "Released artifacts are not compatible with this tutorial. Building local Server/Core instead."
+echo "Building Drasi Server and plugins from source; see ../../README.md#getting-drasi-server."
 exec python3 "$(dirname "$0")/demo.py" build "$@"

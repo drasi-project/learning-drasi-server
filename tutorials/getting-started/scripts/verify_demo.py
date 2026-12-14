@@ -272,8 +272,9 @@ def main():
             raise AssertionError("Changing a reaction's inputs in place was accepted")
         except RuntimeError as refused:
             assert "cannot change while it is built" in str(refused), refused
-        demo.api("reactions/log-reaction", method="DELETE")
-        add("reactions", "log-reaction")
+        demo.api("reactions/log-reaction?replace=true", method="PUT",
+                 yaml=(demo.TUTORIAL / "configs/log-reaction.yaml").read_text())
+        wait_for("log-reaction running", lambda: demo.statuses().get("log-reaction") == "Running")
         wait_for("chained initial snapshot", lambda: selected("hello-world-senders", Sender="Brian Kernighan"))
         demo.sql("""INSERT INTO "Message" ("From","Message") VALUES
                     ('Alice','Hello World'), ('Bob','Goodbye World');""")

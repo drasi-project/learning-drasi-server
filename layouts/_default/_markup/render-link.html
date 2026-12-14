@@ -1,0 +1,11 @@
+{{- /* The repository README (for example its "Getting Drasi Server" section) is not
+  a site page: a relative link to it, such as ../../README.md#getting-drasi-server
+  from a tutorial, works on GitHub and here points to the README on GitHub. */ -}}
+{{- $href := .Destination -}}
+{{- $url := urls.Parse .Destination -}}
+{{- if and (not $url.IsAbs) (findRE `^(\.\./)+README\.md$` $url.Path) -}}
+  {{- $href = printf "%s/blob/%s/README.md" site.Params.github_repo site.Params.github_branch -}}
+  {{- with $url.Fragment }}{{ $href = printf "%s#%s" $href . }}{{ end -}}
+{{- end -}}
+<a href="{{ $href | safeURL }}"{{ with .Title }} title="{{ . }}"{{ end }}>{{ .Text }}</a>
+{{- /* chomp trailing newline */ -}}

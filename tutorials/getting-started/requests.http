@@ -22,11 +22,8 @@ Content-Type: application/yaml
 
 < ./configs/hello-world-senders.yaml
 
-### A reaction's inputs cannot change in place: remove the Log Reaction...
-DELETE {{api}}/reactions/log-reaction
-
-### ...and add it again, reading both queries
-POST {{api}}/reactions
+### The Log Reaction binds its inputs: recreate it, reading both queries
+PUT {{api}}/reactions/log-reaction?replace=true
 Content-Type: application/yaml
 
 < ./configs/log-reaction.yaml

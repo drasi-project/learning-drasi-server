@@ -7,14 +7,14 @@ toc_hide: true
 description: "Source requirements for remote tutorial environments"
 ---
 
-The Getting Started tutorial requires the matching **local Server and Core
-sources**, including any uncommitted changes, and separately built plugins.
-A one-click Codespace for this repository alone does not contain those
-sources, and a released Drasi Server binary does not match them.
+The Getting Started tutorial runs Drasi Server built from the `drasi-server`
+and `drasi-core` sources checked out beside `learning-drasi-server`, as
+[Getting Drasi Server](../../../README.md#getting-drasi-server) describes. A
+one-click Codespace for this repository alone does not contain those sources.
 
-Use the [local Dev Container](../dev-container/) or
-[local source build](../download-binary/) with your existing sibling checkouts.
-This setup does not upload your work or clone replacement repositories.
+Use the [local Dev Container](../dev-container/) or the
+[local source build](../download-binary/) with the three checkouts side by
+side.
 
 A deliberately prepared remote environment must have the same sibling layout
 and matching source contents before building. Its maintainer must provide

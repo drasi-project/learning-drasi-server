@@ -44,12 +44,14 @@ telemetry:
       path: /metrics
 
 instances:
-  - definition:
+  # The `slo` source keeps its replication position in the durable store under
+  # its component ID. Predictable IDs give it the same ID at every start, so it
+  # finds that position again.
+  - predictableComponentIds: true
+    definition:
       version: 1
       instance:
         id: otel-observability-server
-        # The `slo` source below keeps its own fixed `id`.
-        allowExternalComponentIds: true
         telemetry:
           profile: basic
 
@@ -67,10 +69,6 @@ instances:
       sources:
         slo:
           kind: drasi.postgres/changes
-          # The source keeps its position in the durable store, and names its
-          # replication slot, by its ID. A fixed ID lets it find both again
-          # after a restart; without one, each start would give it a new ID.
-          id: 513a4bc8-18b9-402c-97d2-15af3648c904
           storage: durable
           bootstrap:
             provider: slo-bootstrap
@@ -329,7 +327,7 @@ instances:
   #   3. Set DISCORD_WEBHOOK_URL to your Discord webhook URL, or to the local
   #      receiver (http://127.0.0.1:8390/, see ../../scripts/webhook_receiver.py),
   #      and restart the server.
-  # See "Optional: Discord Alerts" in the tutorial for the walkthrough.
+  # See "Optional: Webhook Alerts" in the tutorial for the walkthrough.
   #
         # discord-alerts:
         #   kind: drasi.network/http-reaction

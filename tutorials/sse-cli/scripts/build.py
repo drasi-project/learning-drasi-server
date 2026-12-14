@@ -61,8 +61,13 @@ def build(args):
     environment = os.environ.copy()
     if environment.get("CARGO_BUILD_TARGET"):
         raise ValueError("Unset CARGO_BUILD_TARGET before building the local SSE CLI")
-    environment.update(CARGO_BUILD_JOBS="1", CARGO_NET_OFFLINE="true")
     prefix = ["rustup", "run", args.toolchain]
+    # Download exactly the versions the committed lockfile names (a no-op when
+    # Cargo's cache has them, or when CARGO_NET_OFFLINE is set); the build is offline.
+    fetch = prefix + ["cargo", "fetch", "--manifest-path", str(ROOT / "Cargo.toml"), "--locked"]
+    print("Fetching tutorial SSE CLI dependencies: " + " ".join(fetch), flush=True)
+    subprocess.run(fetch, check=True, env=environment)
+    environment.update(CARGO_BUILD_JOBS="1", CARGO_NET_OFFLINE="true")
     command = prefix + [
         "cargo", "build", "--manifest-path", str(ROOT / "Cargo.toml"),
         "--target-dir", str(args.target_dir), "--offline", "--locked", "-j", "1",

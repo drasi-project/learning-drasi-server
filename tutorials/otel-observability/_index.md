@@ -36,16 +36,6 @@ source** through Drasi Server's push route. Each Deployment arrives as a
 `Deployment` node with `name`, `namespace`, `labels` and `replicas`.
 {{% /alert %}}
 
-{{% alert title="Known issue" color="warning" %}}
-With the current Drasi Server build, the OTel source fails to start. Server
-reports `durable OTLP admission requires the component state service, and
-state requires durable admission`, the instance does not become ready, and
-`start` stops after its three-minute readiness wait. The fix belongs in Drasi
-itself; this tutorial needs no change once it lands. Until then, Steps 1 and 2
-up to Server's start (build, cluster, Collector, store services and PostgreSQL)
-work as described.
-{{% /alert %}}
-
 | Step | What you do |
 | --- | --- |
 | [Set up](#setup) | Build matching local Server and plugins |
@@ -71,28 +61,21 @@ owns its generated resource names and checks ports before creation.
 
 ## Step 1 of 4: Set Up Your Environment {#setup}
 
-### Local checkouts
+### Get Drasi Server
 
-Use this layout, with matching checkouts of all three repositories:
+This tutorial builds Drasi Server and its plugins from source. Follow
+[Getting Drasi Server](../../README.md#getting-drasi-server) to place the
+`drasi-core`, `drasi-server` and `learning-drasi-server` checkouts side by
+side on the matching branch and to install the build prerequisites.
 
-```text
-workspace/
-  drasi-core/
-  drasi-server/
-  learning-drasi-server/
-```
+The tutorial's helper builds Server and the PostgreSQL, HTTP source, OTel,
+SSE, log, HTTP reaction and query plugins together, with the shared
+`scripts/local_build.py`. The query plugin, `drasi-continuous-query`, runs
+every Continuous Query and provides the `promote` middleware used below.
 
-Server's `drasi-lib` dependency must point at the sibling `drasi-core/lib`.
-The helper never clones a repository, changes branches, downloads a released
-Server, or installs registry plugins. It builds Server and the PostgreSQL, HTTP
-source, OTel, SSE, log, HTTP reaction and query plugins together. The query
-plugin, `drasi-continuous-query`, runs every continuous query and provides the
-`promote` middleware used below.
-
-Install the Server/Core build prerequisites documented in those repositories
-(Rust **1.95**, C/C++ tools, CMake, Clang/libclang, libjq, OpenSSL, pkg-config,
-and protoc), plus **Podman**, **kubectl**, and **k3d 5.8+**. Podman must be running.
-k3d uses Podman's Docker-compatible API, not just the Podman CLI connection.
+This tutorial also needs **Podman**, **kubectl**, and **k3d 5.8+**. Podman must
+be running. k3d uses Podman's Docker-compatible API, not just the Podman CLI
+connection.
 
 On macOS, get the socket path without changing any global settings:
 
@@ -118,9 +101,9 @@ python3 scripts/demo.py verify-build
 The build copies Server and the plugins into a private folder under
 `.runtime/` and records their hashes. Every start checks those hashes and
 refuses missing, extra or changed plugin files. Plugin signature checks are
-skipped only for this local build, and plugins are never downloaded from a
-registry. Rebuild after changing Server or Core. A build made on macOS does not
-run in the Linux dev container, or the other way round.
+skipped only for this local build. Rebuild after changing Server or Core. A
+build made on macOS does not run in the Linux dev container, or the other way
+round.
 
 ### Local dev container
 
@@ -134,8 +117,9 @@ records live in the container-local `/home/vscode/.cache/drasi-otel-observabilit
 directory, separate from the host's `.runtime/` files. The container also selects
 its own Docker API socket rather than inheriting a host Podman socket from `.env`.
 
-A standalone Codespace containing only `learning-drasi-server` is insufficient,
-and there is no released-binary fallback for a missing sibling checkout.
+A standalone Codespace containing only `learning-drasi-server` is insufficient:
+the container needs the sibling checkouts described in
+[Getting Drasi Server](../../README.md#getting-drasi-server).
 
 ## Step 2 of 4: Run the Demo {#run}
 
@@ -608,7 +592,9 @@ settings are active. Server can also export traces and metrics over OTLP; see
 
 Query state is kept in memory. After a Server restart, the PostgreSQL source
 resumes from its replication position, kept in the instance's durable storage
-under `.runtime/data`, and its bootstrap provider reloads the policy; the
+under `.runtime/data` under the source's component ID
+(`predictableComponentIds: true` gives it the same ID at every start), and its
+bootstrap provider reloads the policy; the
 relay sends the current Deployments again; and the OTel views fill in again
 from the next exports. Telemetry sent while Server was stopped is not
 replayed, and reactions do not report changes that happened in the meantime.
@@ -696,6 +682,6 @@ own JSON body to `<webhook origin>/changes/<query>`, which is not a Discord
 webhook address; `unroutedChanges: ignore` skips such changes instead.
 Subscribed to `slo-alert` directly, it would post for each latency update
 during an alert. If a delivery fails, the graph keeps the change and retries
-it with a growing wait, and the reaction reports an `Error` status until a
-delivery succeeds; the [High Risk Containers](../high-risk-containers/#delivery-failure)
+it with a growing wait, logging each failed attempt in Terminal 1 and in the
+reaction's log, until a delivery succeeds; the [High Risk Containers](../high-risk-containers/#5-take-the-receiver-offline)
 webhook step walks through that recovery.

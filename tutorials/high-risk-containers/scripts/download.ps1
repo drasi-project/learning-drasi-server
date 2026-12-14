@@ -1,4 +1,4 @@
 $ErrorActionPreference = "Stop"
-Write-Host "Released artifacts are not compatible with this tutorial. Building local Server/Core instead."
+Write-Host "Building Drasi Server and plugins from source; see ../../README.md#getting-drasi-server."
 python (Join-Path $PSScriptRoot "demo.py") build @args
 exit $LASTEXITCODE

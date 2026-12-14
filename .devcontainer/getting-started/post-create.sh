@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../tutorials/getting-started"
 test -f ../../../drasi-server/Cargo.toml && test -f ../../../drasi-core/Cargo.toml || {
-    echo "Existing sibling drasi-server and drasi-core checkouts are required." >&2
+    echo "Sibling drasi-server and drasi-core checkouts are required." >&2
+    echo 'Clone drasi-core and drasi-server beside learning-drasi-server on the matching branch first; see "Getting Drasi Server" in README.md.' >&2
     exit 1
 }
 

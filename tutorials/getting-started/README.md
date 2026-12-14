@@ -42,11 +42,13 @@ rows (its snapshot) and then every change. The `results` and `stream` helpers
 below add a temporary SSE Reaction for you and remove it afterwards.
 
 ## Step 1 of 8: Set Up Your Environment
-Use these existing sibling checkouts, on matching branches, in the same parent
-directory:
+This tutorial runs Drasi Server built from source. Follow
+[Getting Drasi Server](../../README.md#getting-drasi-server) to install the
+prerequisites and clone `drasi-core`, `drasi-server` and
+`learning-drasi-server` side by side on the matching branch:
 
 ```text
-workspace/
+drasi/
   drasi-core/
   drasi-server/
   learning-drasi-server/
@@ -54,19 +56,12 @@ workspace/
     tutorials/sse-cli/
 ```
 
-This tutorial uses **the current contents** of those checkouts, including local
-edits. It does not download a released Drasi binary, fetch published plugins,
-clone another checkout, or change branches. Server's `drasi-lib` dependency must
-point to the sibling `drasi-core/lib`.
-
-You need Python 3.11+, Rust 1.95.0, the Server/Core native build prerequisites,
-curl, and a running **Podman**. On macOS start your Podman machine first. On
-Windows, follow the bash commands in WSL2 or use the
+This tutorial also needs `curl` and a running **Podman** (on macOS, start your
+Podman machine first). On Windows, follow the bash commands in WSL2 or use the
 [local Dev Container](dev-container/). The first build can take much longer
 than the walkthrough; reserve enough disk space for Rust build artifacts.
-The [local source build page](download-binary/) lists the native build
-prerequisites. A standard single-repository
-[Codespace is not sufficient](github-codespace/).
+The [local source build page](download-binary/) summarises these steps; a
+standard single-repository [Codespace is not sufficient](github-codespace/).
 
 In a terminal, change to `learning-drasi-server/tutorials/getting-started`.
 **All commands below run from this directory**, not from `drasi-server/`.
@@ -294,7 +289,7 @@ The runtime response names the instance, whether it runs, the definition's
 
 `/health` alone does not establish that this instance and its components are
 running. If startup fails, read the Server error; do not stop unrelated
-processes to free a port or use a released binary as a substitute.
+processes to free a port.
 
 To see the definition Server is running, export it:
 
@@ -409,16 +404,16 @@ including the temporary reactions `results` added and removed. Each change is
 also in the instance's journal (`GET .../changes`). The response means Server
 accepted the change; the query is running when `check` lists it as `Running`.
 
-Now make the Log Reaction print both queries. A reaction's `inputs` cannot
-change while it exists; a `PUT` that changes them is refused with
-`component 'log-reaction' binds its own inputs, which cannot change while it is
-built`. Remove the reaction and add it again with both inputs
-(`configs/log-reaction.yaml`):
+Now make the Log Reaction print both queries. The Log Reaction binds its
+`inputs` when it is built, so a plain `PUT` that changes them is refused with
+`component 'log-reaction' binds its own inputs, which cannot change while it
+is built`. The `replace=true` directive tells Server to recreate the reaction
+with its new inputs instead. Send the new entry
+(`configs/log-reaction.yaml`) with it:
 
 ```bash
-curl --fail-with-body -X DELETE \
-  http://127.0.0.1:8180/api/v1/instances/getting-started-server/reactions/log-reaction
-curl --fail-with-body -X POST http://127.0.0.1:8180/api/v1/instances/getting-started-server/reactions \
+curl --fail-with-body -X PUT \
+  'http://127.0.0.1:8180/api/v1/instances/getting-started-server/reactions/log-reaction?replace=true' \
   -H 'Content-Type: application/yaml' --data-binary @configs/log-reaction.yaml
 python3 scripts/demo.py results hello-world-senders
 ```
@@ -514,7 +509,7 @@ has count `2`. No repeated database scans are needed for subsequent updates.
 An SSE Reaction (`drasi.network/sse-reaction`) serves the queries it reads to
 connected clients: `/events` streams every change, and `/snapshot/<query>`
 returns a query's current rows. Its plugin was already built and loaded in
-Step 1; **do not install a registry plugin** now. The local SSE CLI adds a
+Step 1. The local SSE CLI adds a
 temporary SSE Reaction, prints the query's current rows and then every change,
 and removes its reaction when you stop it.
 
@@ -942,8 +937,9 @@ SQL
 ```
 
 The Log Reaction, which kept running, prints Frank's `ADD` from both queries.
-The sequence numbers start again at `1`, because each recreated query's
-output started again. The four queries that do not read the HTTP Source now
+It printed nothing when the queries were recreated, and the sequence numbers
+continue from before the move: each recreated query kept its ID, and the
+reaction its place in that query's output. The four queries that do not read the HTTP Source now
 keep their state under `.runtime/<run-id>/data/durable`.
 
 `inactive-senders` read the table again too, and recorded the time of the move

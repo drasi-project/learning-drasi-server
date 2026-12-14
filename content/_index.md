@@ -18,5 +18,7 @@ Server. The instructions here walk you through connecting Drasi Server to live
 data sources and building Continuous Queries and Reactions that detect and
 respond to change in real time.
 
-Start with the [Getting Started](/tutorials/getting-started/) tutorial to stand
-up a running Drasi Server reacting to a live PostgreSQL database.
+Drasi Server is built from source for these tutorials; see
+[Getting Drasi Server](../README.md#getting-drasi-server). Then start with the
+[Getting Started](/tutorials/getting-started/) tutorial to stand up a running
+Drasi Server reacting to a live PostgreSQL database.

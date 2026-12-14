@@ -69,44 +69,20 @@ below let you follow this path and watch alerts appear and disappear.
 - **Working directory:** run every command from the tutorial directory (`tutorials/building-comfort/`). The dev container opens there automatically; if you're running locally, `cd tutorials/building-comfort` first.
 - **Platform:** use macOS, Linux, or WSL with Python 3.11 or newer. All commands below use the same Python helper; there are no separate shell-specific implementations.
 - **Ports:** the Drasi Server API is on `8380`, the `dashboard` SSE reaction on `8381`, the dashboard page on `3000`, and PostgreSQL is published on `5732`.
-- **Build:** this tutorial builds Drasi Server and its plugins from your local Server and Core checkouts, not from a published release.
+- **Build:** this tutorial builds Drasi Server and its plugins from source; see [Getting Drasi Server](../../README.md#getting-drasi-server).
 {{% /alert %}}
 
 ## Step 1 of 4: Set Up Your Environment {#setup}
 
-### Use the existing source checkouts
+### Get the Drasi Server source
 
-Keep these repositories beside one another, on matching branches:
-
-```text
-workspace/
-  drasi-core/
-  drasi-server/
-  learning-drasi-server/
-```
-
-The build helper does not clone repositories, switch branches, download released
-Drasi binaries, or change dependencies. Server must reference `../drasi-core/lib`
-in its Cargo manifest.
-
-For a local build, install Python 3.11+, Rust through rustup, a C/C++ compiler,
-CMake, Clang/libclang, pkg-config, jq with its development library, OpenSSL
-development files, and `protoc`. Use a Rust toolchain supported by the matching
-checkouts; this tutorial's qualification uses **Rust 1.95.0**. PostgreSQL runs in
-**Podman with a Compose provider**. Start the Podman machine first on macOS.
-Docker Compose is also supported when you explicitly set `CONTAINER_ENGINE=docker`.
-
-On Debian/Ubuntu the native prerequisites are:
-
-```bash
-sudo apt-get install build-essential cmake clang libclang-dev pkg-config \
-  libjq-dev libssl-dev protobuf-compiler python3
-```
-
-On macOS, use the Xcode command-line tools and Homebrew's `cmake`, `llvm`,
-`pkg-config`, `jq`, `openssl@3`, and `protobuf`. If linking cannot locate jq, set
-`JQ_LIB_DIR="$(brew --prefix jq)/lib"` and `LIBRARY_PATH` to that directory.
-Do not enable bundled jq or build the entire workspace with `--all-features`.
+This tutorial runs Drasi Server built from source. Follow
+[Getting Drasi Server](../../README.md#getting-drasi-server) to install the
+prerequisites and clone `drasi-core`, `drasi-server` and
+`learning-drasi-server` side by side on the matching branch. PostgreSQL runs
+in **Podman with a Compose provider**; start the Podman machine first on macOS.
+Docker Compose is also supported when you explicitly set
+`CONTAINER_ENGINE=docker`.
 
 From `learning-drasi-server/`:
 
@@ -152,8 +128,8 @@ container terminal:
 bash ../../.devcontainer/building-comfort/post-create.sh
 ```
 
-This source-based setup is **not a one-click Codespaces or release-ZIP setup**.
-Those environments need the matching Core and Server checkouts too.
+A Codespace or download of this repository alone is not enough: the
+container needs the Core and Server checkouts beside it.
 
 ### Optional settings
 
@@ -181,7 +157,7 @@ and nine comfortable rooms, and runs Server in the foreground. Repeating the
 command preserves existing database contents; it does not drop tables or volumes.
 
 Server loads only the five prepared local plugins. `autoInstallPlugins: false`
-prevents release downloads. The helper passes `--skip-verification` specifically
+keeps Server from installing plugins from a registry. The helper passes `--skip-verification` specifically
 for these locally built, hash-checked plugins, which do not have registry
 signatures. It does not change global plugin-verification settings or use the
 global plugin cache.
@@ -420,10 +396,18 @@ Room 02 is comfortable again, Floor 01 is back at `32`, and there is no
 building alert. `python3 scripts/verify_demo.py` confirms that all six results
 match the database.
 
-The dashboard reads each query's current results when it connects, so it is
-correct after the restart. The log reaction is different: it prints only the
-changes it receives while it runs, and it did not print the alerts that changed
-while Server was stopped. Neither reaction is an alert history. API changes
+Terminal 1 shows the same thing from the log reaction. As the queries process
+the waiting change, it prints only the alert changes that change causes:
+
+```text
+[…] ALERT Floor 01 (floor_01_01): comfort 18.0 -> 32.0
+[…] CLEARED Room 02 (room_01_01_02) is comfortable again
+[…] CLEARED Building 01 (building_01) is comfortable again
+```
+
+It does not print Room 01's alert again: that alert did not change. The
+dashboard reads each query's current results when it connects, so it shows
+Room 01's alert too. Neither reaction is an alert history. API changes
 are kept in the configuration store across restarts, but not written to
 `server-config.yaml` (`persistConfig: false`).
 
@@ -777,8 +761,7 @@ together, as `--volumes` does, so the next start bootstraps from the new
 database instead of resuming from positions in the old one.
 
 Cleanup checks this tutorial's ownership labels and never kills processes by
-name. The old tutorial's containers, volumes and files are not touched. Local
-builds and the build record remain available for another run.
+name. Local builds and the build record remain available for another run.
 
 ## What You Learned {#summary}
 

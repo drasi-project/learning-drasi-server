@@ -17,7 +17,10 @@ This tutorial runs the Trading application in the sibling
 checkout. Application paths in this guide, such as `app/...`, `database/...`
 and `mock-generator/...`, are relative to that folder.
 
-Use this layout; the guide does not clone repositories or switch branches:
+Drasi Server is built from source for this tutorial. Follow
+[Getting Drasi Server](../../README.md#getting-drasi-server) to install the
+prerequisites and clone the three repositories side by side on the matching
+branch, which gives this layout:
 
 ```text
 workspace/
@@ -37,9 +40,9 @@ query's results instead of repeating its joins.
 
 ## 1. Build the matching local application
 
-You need a running **Podman** machine, Python 3.11+, Node.js 22 or 24, and the
-Rust build prerequisites documented by the local Core and Server checkouts.
-Builds that share a Cargo target directory must run one at a time.
+Besides the prerequisites in
+[Getting Drasi Server](../../README.md#getting-drasi-server), you need a
+running **Podman** machine and Node.js 22 or 24.
 
 From `learning-drasi-server/tutorials/trading`:
 
@@ -61,8 +64,7 @@ these plugins from the local Core checkout:
 
 The helper copies the plugins into a private folder under `.runtime/builds/`,
 records their hashes and the checkout revisions, and refuses to start with
-missing or changed files. It never downloads released binaries or registry
-plugins. Rebuild after editing either checkout.
+missing or changed files. Rebuild after editing either checkout.
 
 The build also compiles the `@drasi/react` package in
 `drasi-server/dev-tools/react` and type-checks the app. Server starts the

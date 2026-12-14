@@ -11,8 +11,9 @@ Use VS Code with the Dev Containers extension and a working local container
 engine. When using Podman to launch the Dev Container, configure VS Code's
 Dev Containers Docker Path setting to `podman`.
 
-Before opening the container, ensure the **existing** `learning-drasi-server`,
-`drasi-server`, and `drasi-core` checkouts share a parent directory. Open
+Before opening the container, clone `learning-drasi-server`, `drasi-server`
+and `drasi-core` side by side on the matching branch, as
+[Getting Drasi Server](../../../README.md#getting-drasi-server) describes. Open
 `learning-drasi-server` in VS Code, choose **Reopen in Container**, then
 **Drasi Server - Getting Started Tutorial**.
 
@@ -24,9 +25,8 @@ shared tutorial network. Use this privileged development environment only
 with trusted local source. The Rust target lives inside the development
 container, not in the host's macOS/Windows target directory.
 
-Post-create checks the sibling paths and Podman readiness. It does not clone,
-download a released Server, fetch published plugins, or start Cargo implicitly.
-Follow the main tutorial's explicit build commands:
+Post-create checks the sibling paths and Podman readiness; it does not clone
+repositories or start Cargo. Follow the main tutorial's build commands:
 
 ```bash
 cp .env.example .env
@@ -36,8 +36,7 @@ python3 scripts/demo.py verify-build
 ```
 
 The first Rust build can take considerable time and disk space. If you share
-the target with other sessions, serialize builds. A missing prerequisite or
-inaccessible sibling checkout must be fixed; there is no registry fallback.
+the target with other sessions, serialize builds.
 
 Ports `8180` (API), `8181` (SSE), `8182` (HTTP Source), `5532` (PostgreSQL), and
 `5173` (optional viewer) are forwarded. Keep them private. Run CLI and SQL

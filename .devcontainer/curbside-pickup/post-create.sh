@@ -6,13 +6,13 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 WORKSPACE="$(cd "$REPO_ROOT/.." && pwd)"
 
 if [ ! -f "$WORKSPACE/drasi-server/Cargo.toml" ] || [ ! -f "$WORKSPACE/drasi-core/Cargo.toml" ]; then
-    echo "Existing sibling drasi-server/ and drasi-core/ checkouts are required." >&2
-    echo "No clone, released binary, or plugin-registry fallback is performed." >&2
+    echo "Sibling drasi-server/ and drasi-core/ checkouts are required." >&2
+    echo 'Clone drasi-core and drasi-server beside learning-drasi-server on the matching branch first; see "Getting Drasi Server" in README.md.' >&2
     exit 1
 fi
 
 missing=()
-for package in build-essential pkg-config libssl-dev protobuf-compiler libclang-dev cmake python3 podman podman-compose; do
+for package in build-essential pkg-config libssl-dev libjq-dev libonig-dev protobuf-compiler clang libclang-dev cmake python3 podman podman-compose; do
     if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed'; then
         missing+=("$package")
     fi
@@ -28,4 +28,4 @@ if ! (cd webui && node --input-type=module -e \
     (cd webui && npm ci --no-fund --no-audit)
 fi
 python3 scripts/demo.py build
-echo "Local Server and all five matching plugins built. Run bash scripts/start-demo.sh."
+echo "Local Server and all six matching plugins built. Run bash scripts/start-demo.sh."
