@@ -133,7 +133,7 @@ class LocalBuildTests(unittest.TestCase):
                 local_build._roots(server)
 
     def test_build_copies_each_package_before_later_build_overwrites_target(self):
-        self.plugins = ("drasi-continuous-query", *self.plugins)
+        self.plugins = ("drasi-continuous-model-query", *self.plugins)
         server, _ = self.roots()
         target = self.root / "target"
         (target / "debug").mkdir(parents=True)
@@ -218,7 +218,7 @@ class LocalBuildTests(unittest.TestCase):
                 ]
                 self.assertEqual(len(assignments), 1)
                 plugins = local_build._plugins(ast.literal_eval(assignments[0].value))
-                self.assertIn("drasi-continuous-query", plugins)
+                self.assertIn("drasi-continuous-model-query", plugins)
 
 
 if __name__ == "__main__":

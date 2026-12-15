@@ -26,8 +26,8 @@ import local_build
 
 INSTANCE = "high-risk-containers-server"
 PLUGINS = (
-    "drasi-continuous-query",
-    "drasi-source-postgres", "drasi-bootstrap-postgres", "drasi-source-http",
+    "drasi-continuous-model-query",
+    "drasi-source-postgres", "drasi-bootstrap-provider-postgres", "drasi-source-http",
     "drasi-reaction-sse", "drasi-reaction-http",
 )
 LABEL = "io.drasi.high-risk-containers.owner"

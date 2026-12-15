@@ -45,9 +45,9 @@ instances:
 
       # The PostgreSQL source keeps its position in its replication slot here
       # (RocksDB, under .runtime/data).
-      storage:
+      stateStores:
         durable:
-          kind: drasi.rocksdb/indexes
+          kind: drasi.state-store/rocksdb
           config:
             path: ./data/durable
 
@@ -57,8 +57,8 @@ instances:
       sources:
         # PostgreSQL source: the list of high risk image tags.
         devops:
-          kind: drasi.postgres/changes
-          storage: durable
+          kind: drasi.source/postgres-changes
+          stateStore: durable
           bootstrap:
             provider: devops-bootstrap
           config:
@@ -86,7 +86,7 @@ instances:
         # list of {name, image} objects, which the query unwinds below. The
         # source keeps nothing: after a restart the relay sends the Pods again.
         k8s:
-          kind: drasi.network/http-source
+          kind: drasi.source/http
           config:
             host: 127.0.0.1
             port: ${env:K8S_SOURCE_PORT:-8382}
@@ -94,7 +94,7 @@ instances:
       bootstrapProviders:
         # Paired with devops: reads the existing rows with the source's settings.
         devops-bootstrap:
-          kind: drasi.postgres/coordinated-changes-bootstrap
+          kind: drasi.bootstrap-provider/postgres-coordinated-changes
 
 # =============================================================================
 # Continuous Queries
@@ -104,7 +104,7 @@ instances:
         # nodes. Other queries can read them without another subscription or
         # unwind.
         pod-containers:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs:
             - from: k8s
               config:
@@ -131,7 +131,7 @@ instances:
 
         # The risky-image join consumes derived ContainerImage nodes, not raw Pods.
         high-risk-containers:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [pod-containers, devops]
           config:
             joins:
@@ -159,7 +159,7 @@ instances:
         # (python3 scripts/demo.py dashboard): GET /snapshot/high-risk-containers
         # returns the current rows and GET /events streams every change.
         dashboard:
-          kind: drasi.network/sse-reaction
+          kind: drasi.reaction/sse
           inputs: [high-risk-containers]
           config:
             host: 127.0.0.1
@@ -181,7 +181,7 @@ instances:
   # See the "Optional: Webhook Alerts" step in the tutorial for the full walkthrough.
   #
         # discord-alerts:
-        #   kind: drasi.network/http-reaction
+        #   kind: drasi.reaction/http
         #   inputs: [high-risk-containers]
         #   config:
         #     url: ${env:DISCORD_WEBHOOK_URL}

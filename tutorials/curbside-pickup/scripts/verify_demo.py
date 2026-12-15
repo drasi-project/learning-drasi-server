@@ -35,7 +35,7 @@ def pickup_reaction():
         PICKUP_PORT = probe.getsockname()[1]
     name = f"verify-pickup-{os.urandom(4).hex()}"
     request("reactions", "POST", {
-        "name": name, "kind": "drasi.network/sse-reaction", "inputs": ["pickup-state"],
+        "name": name, "kind": "drasi.reaction/sse", "inputs": ["pickup-state"],
         "config": {"host": "127.0.0.1", "port": PICKUP_PORT}})
     try:
         yield

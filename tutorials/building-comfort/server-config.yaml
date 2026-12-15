@@ -52,13 +52,13 @@ instances:
       # Every query keeps its indexes and results on disk (RocksDB, under
       # .runtime/data). After a restart, the Source and the queries resume
       # from their saved positions instead of reading every row again.
-      storage:
+      stateStores:
         durable:
-          kind: drasi.rocksdb/indexes
+          kind: drasi.state-store/rocksdb
           config:
             path: ./data/durable
       defaults:
-        storage:
+        stateStore:
           continuousModels: durable
 
 # =============================================================================
@@ -66,8 +66,8 @@ instances:
 # =============================================================================
       sources:
         building-facilities:
-          kind: drasi.postgres/changes
-          storage: durable
+          kind: drasi.source/postgres-changes
+          stateStore: durable
           bootstrap:
             provider: building-facilities-bootstrap
           config:
@@ -97,7 +97,7 @@ instances:
         # Paired with building-facilities: reads the existing rows with the
         # Source's own settings.
         building-facilities-bootstrap:
-          kind: drasi.postgres/coordinated-changes-bootstrap
+          kind: drasi.bootstrap-provider/postgres-coordinated-changes
 
 # =============================================================================
 # Continuous Queries
@@ -110,7 +110,7 @@ instances:
       continuousModels:
         # Query 1: shared room comfort and hierarchy for rollups, alerts and display.
         room-comfort:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [building-facilities]
           config:
             query: |
@@ -144,7 +144,7 @@ instances:
 
         # Query 2: per-floor comfort, calculated from shared room results.
         floor-comfort-level-calc:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [room-comfort]
           config:
             query: |
@@ -160,7 +160,7 @@ instances:
 
         # Query 3: overall building comfort (avg of floor averages, not room-weighted).
         building-comfort-level-calc:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [floor-comfort-level-calc]
           config:
             query: |
@@ -174,7 +174,7 @@ instances:
 
         # Query 4: rooms outside the comfortable band (40-50).
         room-alert:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [room-comfort]
           config:
             query: |
@@ -189,7 +189,7 @@ instances:
 
         # Query 5: floors whose average comfort is outside 40-50.
         floor-alert:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [floor-comfort-level-calc]
           config:
             query: |
@@ -204,7 +204,7 @@ instances:
 
         # Query 6: the building when its overall comfort is outside 40-50.
         building-alert:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [building-comfort-level-calc]
           config:
             query: |
@@ -225,7 +225,7 @@ instances:
         # (python3 scripts/demo.py dashboard): GET /snapshot/<query> returns a
         # query's current rows and GET /events streams every change.
         dashboard:
-          kind: drasi.network/sse-reaction
+          kind: drasi.reaction/sse
           inputs:
             - room-comfort
             - floor-comfort-level-calc
@@ -244,7 +244,7 @@ instances:
         # Log reaction - prints alert activity to the server console. Routes
         # are keyed by the input's name.
         console-log:
-          kind: drasi.standard/log
+          kind: drasi.reaction/log
           inputs: [room-alert, floor-alert, building-alert]
           config:
             output: stdout

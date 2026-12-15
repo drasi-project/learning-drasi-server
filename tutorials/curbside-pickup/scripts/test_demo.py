@@ -132,7 +132,7 @@ class DemoTests(unittest.TestCase):
         self.assertFalse(config["autoInstallPlugins"])
         self.assertNotIn("plugins", config)
         definition = config["instances"][0]["definition"]
-        self.assertEqual(definition["defaults"], {"storage": {"continuousModels": "durable"}})
+        self.assertEqual(definition["defaults"], {"stateStore": {"continuousModels": "durable"}})
         queries = definition["continuousModels"]
         self.assertEqual(set(queries), set(demo.QUERIES))
         self.assertEqual([name for name, query in queries.items() if "joins" in query["config"]],

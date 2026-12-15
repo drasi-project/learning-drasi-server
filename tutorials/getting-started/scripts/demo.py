@@ -25,8 +25,8 @@ INSTANCE = "getting-started-server"
 REQUIRED = {"my-postgres", "all-messages", "log-reaction"}
 QUERY_NAME = re.compile(r"[a-z][a-z0-9-]*")
 PLUGINS = (
-    "drasi-continuous-query",
-    "drasi-source-postgres", "drasi-bootstrap-postgres",
+    "drasi-continuous-model-query",
+    "drasi-source-postgres", "drasi-bootstrap-provider-postgres",
     "drasi-reaction-log", "drasi-reaction-sse", "drasi-source-http",
 )
 LABEL = "io.drasi.getting-started.owner"
@@ -249,7 +249,7 @@ def snapshot(query, timeout=60):
     port = ephemeral_port()
     name = f"results-{os.urandom(4).hex()}"
     api("reactions", method="POST", body={
-        "name": name, "kind": "drasi.network/sse-reaction",
+        "name": name, "kind": "drasi.reaction/sse",
         "description": "Temporary reaction of demo.py results",
         "inputs": [query], "config": {"host": "127.0.0.1", "port": port},
     })
@@ -272,14 +272,15 @@ def snapshot(query, timeout=60):
 def viewer():
     """Serve the live results page for every query, through a temporary SSE reaction."""
     import live_viewer
-    queries = sorted(name for name, entry in (api("definition").get("continuousModels") or {}).items()
-                     if entry["kind"] == "drasi.query/indexed")
+    queries = sorted(entry["name"] for entry in api("runtime").get("components", [])
+                     if entry["role"] == "continuousModel"
+                     and entry.get("continuousQuery") is True and not entry.get("owner"))
     page = int(os.environ["VIEWER_PORT"])
     free_port(page)
     port = ephemeral_port()
     name = f"viewer-{os.urandom(4).hex()}"
     api("reactions", method="POST", body={
-        "name": name, "kind": "drasi.network/sse-reaction",
+        "name": name, "kind": "drasi.reaction/sse",
         "description": "Temporary reaction of demo.py viewer",
         "inputs": queries,
         "config": {"host": "127.0.0.1", "port": port,

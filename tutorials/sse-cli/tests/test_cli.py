@@ -113,7 +113,7 @@ class CliTests(unittest.TestCase):
     def assert_cleanup(self):
         post = next(item for item in self.requests if item[0] == "POST")
         self.assertEqual(post[1], "/api/v1/instances/selected/reactions")
-        self.assertEqual(post[2]["kind"], "drasi.network/sse-reaction")
+        self.assertEqual(post[2]["kind"], "drasi.reaction/sse")
         self.assertEqual(post[2]["inputs"], ["q"])
         expected = f"{post[1]}/{post[2]['name']}"
         self.assertIn(("DELETE", expected, None), self.requests)

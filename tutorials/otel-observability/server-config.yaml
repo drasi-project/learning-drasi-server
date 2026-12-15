@@ -19,7 +19,7 @@
 # PostgreSQL SLO policy. Mock store services export OTLP through an in-cluster
 # Collector; seven queries share health and heartbeat calculations. The
 # Deployments reach an HTTP source through a small relay (scripts/demo.py runs
-# ../../scripts/k8s_relay.py), because Drasi has no Kubernetes source plugin yet.
+# ../../scripts/k8s_relay.py), rather than using the Kubernetes source plugin.
 # =============================================================================
 
 apiVersion: drasi.io/v1
@@ -57,9 +57,9 @@ instances:
 
       # The PostgreSQL source keeps its position in its replication slot here
       # (RocksDB, under .runtime/data).
-      storage:
+      stateStores:
         durable:
-          kind: drasi.rocksdb/indexes
+          kind: drasi.state-store/rocksdb
           config:
             path: ./data/durable
 
@@ -68,8 +68,8 @@ instances:
 # =============================================================================
       sources:
         slo:
-          kind: drasi.postgres/changes
-          storage: durable
+          kind: drasi.source/postgres-changes
+          stateStore: durable
           bootstrap:
             provider: slo-bootstrap
           config:
@@ -92,7 +92,7 @@ instances:
         # `Deployment` node with name, namespace, labels and replicas. The
         # source keeps nothing: after a restart the relay sends them again.
         k8s:
-          kind: drasi.network/http-source
+          kind: drasi.source/http
           config:
             host: 127.0.0.1
             port: ${env:K8S_SOURCE_PORT:-8382}
@@ -103,7 +103,7 @@ instances:
         # gateway, so it listens on every address and requires a token, which
         # scripts/demo.py generates for each run and gives the Collector.
         otel:
-          kind: drasi.network/otel-source
+          kind: drasi.source/otel
           config:
             host: 0.0.0.0
             protocols: [grpc]
@@ -118,7 +118,7 @@ instances:
       bootstrapProviders:
         # Paired with slo: reads the existing rows with the source's settings.
         slo-bootstrap:
-          kind: drasi.postgres/coordinated-changes-bootstrap
+          kind: drasi.bootstrap-provider/postgres-coordinated-changes
 
 # =============================================================================
 # Continuous Queries
@@ -127,7 +127,7 @@ instances:
         # Always-on view of the current deployment + live p99. Used by the
         # dashboard even when no SLO alert is firing.
         current-health:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs:
             - from: k8s
               config:
@@ -162,7 +162,7 @@ instances:
         # Checkout only: the dashboard's checkout table would otherwise combine
         # the frontend and payments rows with checkout's.
         checkout-health:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [current-health]
           config:
             query: |
@@ -178,7 +178,7 @@ instances:
         # Fire only after a service's p99 stays above its policy threshold for
         # five seconds while the reported version matches the rollout.
         slo-alert:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [current-health, slo]
           config:
             joins:
@@ -206,7 +206,7 @@ instances:
         # latency sample does not change this result; only the start or end of
         # an alert, or a change of version or threshold, does.
         slo-alert-notices:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [slo-alert]
           config:
             query: |
@@ -217,7 +217,7 @@ instances:
                 a.thresholdMs AS thresholdMs
 
         service-dependencies:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [otel]
           config:
             query: |
@@ -228,7 +228,7 @@ instances:
 
         # Live pulse. value > 0 is on; 0 is an explicit /heartbeat/off.
         checkout-heartbeat:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [otel]
           config:
             query: |
@@ -245,7 +245,7 @@ instances:
         # Missing when checkout sends pulse 0, or when the last pulse is older
         # than 10 seconds (process gone, no export at all).
         missing-heartbeat:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [checkout-heartbeat]
           config:
             query: |
@@ -269,7 +269,7 @@ instances:
         # (python3 scripts/demo.py dashboard): GET /snapshot/<query> returns a
         # query's current rows and GET /events streams every change.
         dashboard:
-          kind: drasi.network/sse-reaction
+          kind: drasi.reaction/sse
           inputs:
             - current-health
             - checkout-health
@@ -288,7 +288,7 @@ instances:
         # Log reaction - prints alert activity to the server console. Routes
         # are keyed by the input's name.
         console-log:
-          kind: drasi.standard/log
+          kind: drasi.reaction/log
           inputs: [slo-alert, service-dependencies, missing-heartbeat]
           config:
             output: stdout
@@ -330,7 +330,7 @@ instances:
   # See "Optional: Webhook Alerts" in the tutorial for the walkthrough.
   #
         # discord-alerts:
-        #   kind: drasi.network/http-reaction
+        #   kind: drasi.reaction/http
         #   inputs: [slo-alert-notices, missing-heartbeat]
         #   config:
         #     url: ${env:DISCORD_WEBHOOK_URL}

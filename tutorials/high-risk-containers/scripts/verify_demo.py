@@ -42,7 +42,7 @@ def inventory_reaction():
         INVENTORY_PORT = probe.getsockname()[1]
     name = f"verify-inventory-{os.urandom(4).hex()}"
     request("reactions", "POST", {
-        "name": name, "kind": "drasi.network/sse-reaction", "inputs": ["pod-containers"],
+        "name": name, "kind": "drasi.reaction/sse", "inputs": ["pod-containers"],
         "config": {"host": "127.0.0.1", "port": INVENTORY_PORT}})
     try:
         yield

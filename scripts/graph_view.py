@@ -32,7 +32,7 @@ def _producer(entry, names):
 
 
 def _words(role):
-    """A runtime role in words: `continuousQuery` is `continuous query`."""
+    """A runtime role in words: `continuousModel` is `continuous model`."""
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", role).lower()
 
 
@@ -43,9 +43,10 @@ def summarize(definition, runtime):
     for section, role in SECTIONS:
         for name in definition.get(section) or {}:
             observed = statuses.get(name, {})
-            # The runtime reports a Continuous Query as `continuousQuery`.
-            components[name] = (_words(observed.get("role", role)),
-                                observed.get("status", "-"))
+            display_role = _words(observed.get("role", role))
+            if display_role == "continuous model" and observed.get("continuousQuery") is True:
+                display_role = "continuous query"
+            components[name] = (display_role, observed.get("status", "-"))
     edges = {}
     for section, _ in SECTIONS:
         for name, entry in (definition.get(section) or {}).items():

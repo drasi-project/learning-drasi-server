@@ -3,9 +3,10 @@
 # Licensed under the Apache License, Version 2.0.
 """Relay Kubernetes objects into a Drasi HTTP Source.
 
-Drasi has no Kubernetes source plugin yet. This relay watches one kind of
-object with `kubectl get --watch --output-watch-events -o json` and sends each
-change to a `drasi.network/http-source` through Drasi Server's push route
+These tutorials use an HTTP relay instead of the Kubernetes source plugin.
+This relay watches one kind of object with
+`kubectl get --watch --output-watch-events -o json` and sends each
+change to a `drasi.source/http` through Drasi Server's push route
 (`POST /api/v1/instances/<instance>/sources/<source>/push`). The watch starts
 with every existing object, so a relay started after Server sends the current
 state first, then each later change.

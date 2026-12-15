@@ -34,7 +34,7 @@ code to write.
 DrasiLib instances, and each instance is described by one *graph definition*:
 a YAML document that lists its `sources`, `bootstrapProviders`,
 `continuousModels` (a Continuous Query is a continuous model of kind
-`drasi.query/indexed`), `reactions` and `storage`. Each component is keyed by
+`drasi.continuous-model/query`), `reactions` and `stateStores`. Each component is keyed by
 its name, and its `inputs` name the components it reads. Server builds the
 running graph from that definition, and every change you make through the API
 is a change to the definition.
@@ -84,8 +84,8 @@ python3 scripts/demo.py verify-build
 
 `build` compiles Server and six plugins: the PostgreSQL Source and its
 Bootstrap Provider, the HTTP Source, the Log and SSE Reactions, and
-`drasi-continuous-query`, which runs continuous queries
-(`drasi.query/indexed`). Server loads plugins only at startup and creates a
+`drasi-continuous-model-query`, which runs continuous queries
+(`drasi.continuous-model/query`). Server loads plugins only at startup and creates a
 query only when the query plugin is loaded. The query plugin includes the
 standard middleware and JQ support. The RocksDB store that the Source uses from
 Step 3, and the queries from Step 8, is part of Server itself. The build records
@@ -172,15 +172,15 @@ instances:
       version: 1
       instance:
         id: getting-started-server
-      storage:
+      stateStores:
         durable:
-          kind: drasi.rocksdb/indexes
+          kind: drasi.state-store/rocksdb
           config:
             path: ./data/durable
       sources:
         my-postgres:
-          kind: drasi.postgres/changes
-          storage: durable
+          kind: drasi.source/postgres-changes
+          stateStore: durable
           bootstrap:
             provider: my-postgres-bootstrap
           config:
@@ -199,10 +199,10 @@ instances:
                 keyColumns: [MessageId]
       bootstrapProviders:
         my-postgres-bootstrap:
-          kind: drasi.postgres/coordinated-changes-bootstrap
+          kind: drasi.bootstrap-provider/postgres-coordinated-changes
       continuousModels:
         all-messages:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [my-postgres]
           config:
             language: gql
@@ -213,7 +213,7 @@ instances:
               label: Message
       reactions:
         log-reaction:
-          kind: drasi.standard/log
+          kind: drasi.reaction/log
           inputs: [all-messages]
           config:
             output: stdout
@@ -380,7 +380,7 @@ is the query's definition entry with its `name`:
 
 ```yaml
 name: hello-world-senders
-kind: drasi.query/indexed
+kind: drasi.continuous-model/query
 inputs: [all-messages]
 config:
   query: |
@@ -407,7 +407,7 @@ configuration, the `change` Server recorded, and the `component` as stored:
 
 ```json
 {"success":true,"data":{"revision":4,"change":{…},
- "component":{"name":"hello-world-senders","kind":"drasi.query/indexed","version":"1",
+ "component":{"name":"hello-world-senders","kind":"drasi.continuous-model/query","version":"1",
   "inputs":["all-messages"],"config":{…}}},"error":null}
 ```
 
@@ -494,7 +494,7 @@ and the same database changes drive both result sets.
 
 ```yaml
 name: message-counts
-kind: drasi.query/indexed
+kind: drasi.continuous-model/query
 inputs: [all-messages]
 config:
   query: |
@@ -519,7 +519,7 @@ has count `2`. No repeated database scans are needed for subsequent updates.
 
 ### Stream result changes
 
-An SSE Reaction (`drasi.network/sse-reaction`) serves the queries it reads to
+An SSE Reaction (`drasi.reaction/sse`) serves the queries it reads to
 connected clients: `/events` streams every change, and `/snapshot/<query>`
 returns a query's current rows. Its plugin was already built and loaded in
 Step 1. The local SSE CLI adds a
@@ -602,7 +602,7 @@ can become inactive even when no further data arrives
 
 ```yaml
 name: inactive-senders
-kind: drasi.query/indexed
+kind: drasi.continuous-model/query
 inputs: [my-postgres]
 config:
   query: |
@@ -685,7 +685,7 @@ change:
 
 ```yaml
 name: location-tracker
-kind: drasi.network/http-source
+kind: drasi.source/http
 config:
   host: 127.0.0.1
   port: ${env:HTTP_PORT:-8182}
@@ -703,7 +703,7 @@ The join query reads the message **query output** and the new **Source output**
 
 ```yaml
 name: messages-with-location
-kind: drasi.query/indexed
+kind: drasi.continuous-model/query
 inputs: [all-messages, location-tracker]
 config:
   query: |
@@ -858,7 +858,7 @@ values that equal their defaults are left out. Open the file and add
 ```yaml
 version: 1
 defaults:
-  storage:
+  stateStore:
     continuousModels: durable
 ```
 
@@ -888,7 +888,7 @@ and give it the store that always exists, `memory`:
 
 ```yaml
   messages-with-location:
-    storage: memory
+    stateStore: memory
     config:
       # ... keep the existing settings ...
 ```

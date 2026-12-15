@@ -18,8 +18,8 @@ findings and resolutions to Discord or another webhook endpoint.
 
 > **How the Pods reach Drasi**
 >
-> Drasi does not have a Kubernetes source plugin yet. A small relay in this
-> repository (`scripts/k8s_relay.py`) watches the namespace's Pods with
+> This tutorial uses an HTTP relay instead of the Kubernetes source plugin. A
+> small relay in this repository (`scripts/k8s_relay.py`) watches the namespace's Pods with
 > `kubectl get pods --watch` and sends each change to an ordinary **HTTP
 > source** through Drasi Server's push route. Each Pod arrives as a `Pod` node
 > with the same properties the queries use: `name`, `namespace`, `phase` and a
@@ -96,9 +96,9 @@ python3 scripts/demo.py verify-build
 
 The tutorial's helper builds Server and these six plugins from your
 `drasi-core` checkout with the shared `scripts/local_build.py`:
-`drasi-source-postgres`, `drasi-bootstrap-postgres`, `drasi-source-http`,
-`drasi-reaction-sse`, `drasi-reaction-http` and `drasi-continuous-query`. The
-last one runs the Continuous Queries (`drasi.query/indexed`) and provides the
+`drasi-source-postgres`, `drasi-bootstrap-provider-postgres`, `drasi-source-http`,
+`drasi-reaction-sse`, `drasi-reaction-http` and `drasi-continuous-model-query`. The
+last one runs the Continuous Queries (`drasi.continuous-model/query`) and provides the
 `unwind` middleware used below. The builder records the checkout
 revisions and the hash of every file it builds, and copies the plugins into a
 private folder under `.runtime/`. Before each start the runner checks those
@@ -284,7 +284,7 @@ python3 scripts/demo.py kubectl get pods -o wide
 ## How It Works
 ### Two sources
 
-`devops` is a PostgreSQL source (`drasi.postgres/changes`) with its paired
+`devops` is a PostgreSQL source (`drasi.source/postgres-changes`) with its paired
 bootstrap provider. The quoted, PascalCase `"RiskyImage"` table and `"Image"`,
 `"Reason"` and `"Mitigation"` columns match the labels and properties in the
 query. `REPLICA IDENTITY FULL` supplies old values for deletes/updates; the
@@ -294,7 +294,7 @@ slot and keeps its position in the `durable` store, under its component ID.
 it the same ID at every start, so after a restart it resumes from that
 position.
 
-`k8s` is an HTTP source (`drasi.network/http-source`) on the loopback address.
+`k8s` is an HTTP source (`drasi.source/http`) on the loopback address.
 The relay sends it one event per Pod change: `insert` when a Pod appears,
 `update` when it changes and `delete` when it goes, each with a `Pod` node:
 
@@ -319,7 +319,7 @@ The `pod-containers` query attaches an unwind pipeline to its `k8s` input:
 
 ```yaml
 pod-containers:
-  kind: drasi.query/indexed
+  kind: drasi.continuous-model/query
   inputs:
     - from: k8s
       config:
@@ -358,7 +358,7 @@ Kubernetes again:
 
 ```yaml
 high-risk-containers:
-  kind: drasi.query/indexed
+  kind: drasi.continuous-model/query
   inputs: [pod-containers, devops]
   config:
     joins:
@@ -435,7 +435,7 @@ pipeline is ready; check component states and the actual results too.
 
 ## Optional: Webhook Alerts
 The dashboard is useful for watching; the **HTTP reaction**
-(`drasi.network/http-reaction`) can also post a message when a finding appears
+(`drasi.reaction/http`) can also post a message when a finding appears
 or is resolved. It reacts to real query changes; nothing is sent on a timer.
 Send the messages to a Discord channel, or to a small local receiver that
 prints them and needs no account. With the local receiver you can also take the

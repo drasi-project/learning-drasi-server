@@ -23,8 +23,8 @@ as the services it observes.
 
 > **How the Deployments reach Drasi**
 >
-> Drasi does not have a Kubernetes source plugin yet. A small relay in this
-> repository (`scripts/k8s_relay.py`) watches the namespace's Deployments with
+> This tutorial uses an HTTP relay instead of the Kubernetes source plugin. A
+> small relay in this repository (`scripts/k8s_relay.py`) watches the namespace's Deployments with
 > `kubectl get deployments --watch` and sends each change to an ordinary **HTTP
 > source** through Drasi Server's push route. Each Deployment arrives as a
 > `Deployment` node with `name`, `namespace`, `labels` and `replicas`.
@@ -62,7 +62,7 @@ side on the matching branch and to install the build prerequisites.
 
 The tutorial's helper builds Server and the PostgreSQL, HTTP source, OTel,
 SSE, log, HTTP reaction and query plugins together, with the shared
-`scripts/local_build.py`. The query plugin, `drasi-continuous-query`, runs
+`scripts/local_build.py`. The query plugin, `drasi-continuous-model-query`, runs
 every Continuous Query and provides the `promote` middleware used below.
 
 This tutorial also needs **Podman**, **kubectl**, and **k3d 5.8+**. Podman must
@@ -540,7 +540,10 @@ telemetry:
 
 Any Prometheus-compatible scraper can read that endpoint. The series are
 labeled with the IDs Server assigned to the components (`component_id`), and
-`drasi_component_info` maps each ID to its name. `python3 scripts/demo.py metrics` does that mapping and totals two
+`drasi_component_info` maps each ID to its name. The `component_role` label is
+`continuousModel` for a query, and `component_kind` identifies the full kind,
+`drasi.continuous-model/query`, not a separate query role.
+`python3 scripts/demo.py metrics` does that mapping and totals two
 counters for each query: the events it processed and the changes it made to
 its results:
 

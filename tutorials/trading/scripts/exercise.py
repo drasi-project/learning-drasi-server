@@ -21,7 +21,7 @@ EXERCISE_REACTION = "tutorial-exercise-stream"
 def definitions():
     """The two exercise queries, as bodies for the instance's queries collection."""
     alert = {
-        "name": "tutorial-price-alerts", "kind": "drasi.query/indexed",
+        "name": "tutorial-price-alerts", "kind": "drasi.continuous-model/query",
         "inputs": ["price-ticker-query"],
         "config": {
             "query": "MATCH (p:Result) WHERE p.price > 200 RETURN p.symbol AS symbol, p.price AS price",
@@ -29,7 +29,7 @@ def definitions():
         },
     }
     count = {
-        "name": "tutorial-price-alert-count", "kind": "drasi.query/indexed",
+        "name": "tutorial-price-alert-count", "kind": "drasi.continuous-model/query",
         "inputs": ["tutorial-price-alerts"],
         "config": {
             "query": "MATCH (p:PriceAlert) RETURN count(p) AS alertCount",
@@ -141,7 +141,7 @@ def exercise(work):
         # Results leave the graph only through reactions: this one serves the two new queries.
         port = available_port()
         body = request(api + "/reactions", {
-            "name": EXERCISE_REACTION, "kind": "drasi.network/sse-reaction",
+            "name": EXERCISE_REACTION, "kind": "drasi.reaction/sse",
             "inputs": [alert["name"], count_query["name"]],
             "config": {"host": "127.0.0.1", "port": port},
         }, method="POST")

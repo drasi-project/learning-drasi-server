@@ -219,7 +219,7 @@ class DemoTests(unittest.TestCase):
         config = yaml.safe_load((demo.TUTORIAL / "server-config.yaml").read_text())
         self.assertFalse(config["autoInstallPlugins"])
         definition = config["instances"][0]["definition"]
-        self.assertEqual(definition["sources"]["k8s"]["kind"], "drasi.network/http-source")
+        self.assertEqual(definition["sources"]["k8s"]["kind"], "drasi.source/http")
         queries = definition["continuousModels"]
         self.assertEqual(tuple(queries), demo.QUERIES)
         self.assertEqual(queries["pod-containers"]["inputs"],

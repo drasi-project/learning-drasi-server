@@ -28,9 +28,9 @@ class TutorialContractTests(unittest.TestCase):
         self.assertTrue((demo.APP / "scripts/qualify-setup.ts").is_file())
         self.assertEqual(demo.EXAMPLE, demo.LEARNING.parent / "drasi-server/examples/trading")
         self.assertEqual(set(demo.PLUGINS), {
-            "drasi-continuous-query",
-            "drasi-source-postgres", "drasi-bootstrap-postgres",
-            "drasi-source-http", "drasi-bootstrap-http",
+            "drasi-continuous-model-query",
+            "drasi-source-postgres", "drasi-bootstrap-provider-postgres",
+            "drasi-source-http", "drasi-bootstrap-provider-http",
             "drasi-reaction-sse",
         })
         self.assertEqual(len(demo.PLUGINS), len(set(demo.PLUGINS)))
@@ -47,7 +47,10 @@ class TutorialContractTests(unittest.TestCase):
         names = {*demo.TRADING_QUERY_NAMES, *demo.TRADING_SOURCE_NAMES, demo.TRADING_REACTION}
         def runtime(status=None, missing=None):
             items = [{"name": name, "id": name,
-                      "role": "continuousQuery" if name in demo.TRADING_QUERY_NAMES else "source",
+                      "role": "continuousModel" if name in demo.TRADING_QUERY_NAMES else "source",
+                      "kind": "drasi.continuous-model/query" if name in demo.TRADING_QUERY_NAMES
+                      else "drasi.source/http",
+                      "continuousQuery": name in demo.TRADING_QUERY_NAMES,
                       "status": (status or {}).get(name, "Running")}
                      for name in names if name != missing]
             return {"success": True, "data": {"instanceId": demo.INSTANCE, "running": True,
@@ -61,6 +64,11 @@ class TutorialContractTests(unittest.TestCase):
         with patch.object(demo, "request", return_value=runtime({"watchlist-query": "Error"})), \
                 self.assertRaisesRegex(RuntimeError, "watchlist-query"):
             demo.trading_ready("http://127.0.0.1:1")
+        unflagged = runtime()
+        for item in unflagged["data"]["components"]:
+            item.pop("continuousQuery")
+        with patch.object(demo, "request", return_value=unflagged):
+            self.assertFalse(demo.trading_ready("http://127.0.0.1:1"))
 
     def test_chain_consumes_projected_result_and_label(self):
         alert, count = exercise.definitions()
@@ -71,7 +79,7 @@ class TutorialContractTests(unittest.TestCase):
         self.assertIn("p:PriceAlert", count["config"]["query"])
         self.assertEqual(alert["config"]["result"], {"label": "PriceAlert"})
         for query in (alert, count):
-            self.assertEqual(query["kind"], "drasi.query/indexed")
+            self.assertEqual(query["kind"], "drasi.continuous-model/query")
 
     def test_documented_chained_query_matches_the_executed_declaration(self):
         readme = (demo.TUTORIAL / "README.md").read_text()
@@ -137,7 +145,9 @@ class TutorialContractTests(unittest.TestCase):
             def listing(url, *args, **kwargs):
                 names = sorted({*demo.TRADING_SOURCE_NAMES, *demo.TRADING_QUERY_NAMES})
                 return {"success": True, "data": {"instanceId": demo.INSTANCE, "running": True, "components": [
-                    {"id": f"10000000-0000-4000-8000-{index:012d}", "name": name, "role": "continuousQuery",
+                    {"id": f"10000000-0000-4000-8000-{index:012d}", "name": name,
+                     "role": "continuousModel" if name in demo.TRADING_QUERY_NAMES else "source",
+                     "continuousQuery": name in demo.TRADING_QUERY_NAMES,
                      "status": "Running"}
                     for index, name in enumerate(names, 1)
                 ]}}

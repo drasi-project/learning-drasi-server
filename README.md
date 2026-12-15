@@ -95,8 +95,8 @@ Cargo writes to `../drasi-server/target` unless you set `CARGO_TARGET_DIR`;
 builds that share a target run one at a time. Rebuild after you change
 `drasi-core` or `drasi-server`.
 
-Every tutorial's plugin set includes `drasi-continuous-query`, the plugin that
-runs Continuous Queries (`drasi.query/indexed`), built with its standard
+Every tutorial's plugin set includes `drasi-continuous-model-query`, the plugin that
+runs Continuous Queries (`drasi.continuous-model/query`), built with its standard
 middleware and JQ support. The [SSE CLI](tutorials/sse-cli) has its own build
 helper, `tutorials/sse-cli/scripts/build.py`.
 
@@ -111,7 +111,21 @@ Each tutorial's `server-config.yaml` holds one graph definition per instance:
 its sources, bootstrap providers, continuous models (the tutorials' Continuous
 Queries), reactions and stores, and how they connect. Query results leave
 Drasi only through reactions, so the tutorials read them through Log and SSE
-reactions. Shared helpers in [`scripts/`](scripts):
+reactions.
+
+Kinds use `<publisher>.<role>/<name>`, for example `drasi.source/postgres-changes`,
+`drasi.bootstrap-provider/postgres-coordinated-changes`,
+`drasi.continuous-model/query` and `drasi.reaction/sse`. Define named stores in
+`stateStores`, bind a component with `stateStore: durable`, and set role defaults
+under `defaults.stateStore`. These graph fields do not rename database volumes
+or Kubernetes storage settings.
+
+Runtime/status responses identify components with `role` and `kind`. A query
+has `role: continuousModel` and `continuousQuery: true`; other continuous models
+do not become queries just because they share that role. Metrics use
+`component_role` and the full kind string in `component_kind`.
+
+Shared helpers in [`scripts/`](scripts):
 
 - [`graph_view.py`](scripts/graph_view.py) prints the components and
   connections of a running instance from its definition
@@ -123,8 +137,8 @@ reactions. Shared helpers in [`scripts/`](scripts):
   serves it for the tutorials' `dashboard` commands.
 - [`k8s_relay.py`](scripts/k8s_relay.py) watches Kubernetes Pods or
   Deployments with `kubectl` and sends each change to an HTTP source through
-  Server's push route, because Drasi has no Kubernetes source plugin yet. High
-  Risk Containers and OTel Observability use it.
+  Server's push route. High Risk Containers and OTel Observability use this
+  explicit HTTP relay rather than the separate Kubernetes source plugin.
 - [`webhook_receiver.py`](scripts/webhook_receiver.py) is a local stand-in for
   a Discord webhook: it prints each message an HTTP reaction posts, for the
   optional webhook steps in High Risk Containers and OTel Observability.

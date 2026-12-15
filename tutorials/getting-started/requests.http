@@ -70,8 +70,8 @@ Content-Type: application/json
 
 {"operation":"insert","element":{"type":"node","id":"carol","labels":["UserLocation"],"properties":{"name":"Carol","location":"Home Office","status":"online"}}}
 
-### Step 8: preview the edited export (defaults.storage.continuousModels: durable;
-# the join with storage: memory). Adjust the run directory to your DRASI_RUN_ID.
+### Step 8: preview the edited export (defaults.stateStore.continuousModels: durable;
+# the join with stateStore: memory). Adjust the run directory to your DRASI_RUN_ID.
 POST {{api}}/definition/preview
 Content-Type: application/yaml
 

@@ -173,11 +173,16 @@ class DemoTests(unittest.TestCase):
         ])
 
     def test_query_metrics_sum_phases_and_change_kinds_by_query_name(self):
-        common = 'component_kind="continuousQuery",graph_id="g",instance_id="otel-observability-server"'
+        common = ('component_role="continuousModel",component_kind="drasi.continuous-model/query",'
+                  'graph_id="g",instance_id="otel-observability-server"')
         text = "\n".join([
             "# TYPE drasi_query_results_emitted counter",
             f'drasi_component_info{{component_id="q1",{common},component_name="slo-alert"}} 1',
-            'drasi_component_info{component_id="s1",component_kind="source",component_name="otel"} 1',
+            'drasi_component_info{component_id="s1",component_role="source",'
+            'component_kind="drasi.source/otel",component_name="otel"} 1',
+            'drasi_component_info{component_id="m1",component_role="continuousModel",'
+            'component_kind="drasi.continuous-model/arithmetic",component_name="sum"} 1',
+            'drasi_query_events_processed{component_id="m1"} 99',
             f'drasi_query_events_processed{{component_id="q1",{common},phase="bootstrap"}} 2',
             f'drasi_query_events_processed{{component_id="q1",{common},phase="steady"}} 10',
             f'drasi_query_results_emitted{{change_kind="add",component_id="q1",{common}}} 2',
@@ -192,7 +197,7 @@ class DemoTests(unittest.TestCase):
         start = lines.index("        # discord-alerts:")
         block = [line.replace("# ", "", 1) for line in lines[start:] if line.startswith("        #")]
         reaction = yaml.safe_load("\n".join(block))["discord-alerts"]
-        self.assertEqual(reaction["kind"], "drasi.network/http-reaction")
+        self.assertEqual(reaction["kind"], "drasi.reaction/http")
         self.assertEqual(reaction["inputs"], ["slo-alert-notices", "missing-heartbeat"])
         routes = reaction["config"]["outputTemplates"]["routes"]
         self.assertEqual(set(routes["slo-alert-notices"]), {"added", "updated", "deleted"})

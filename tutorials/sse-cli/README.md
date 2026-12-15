@@ -219,7 +219,7 @@ reaction's `/snapshot/<input>` yourself if you need the current rows.
 
 The CLI adds the reaction with
 `POST /api/v1/instances/<instance>/reactions`: a unique `sse-cli-<id>` name,
-`kind: drasi.network/sse-reaction`, `inputs: [<query>]`, and the chosen host,
+`kind: drasi.reaction/sse`, `inputs: [<query>]`, and the chosen host,
 port and `ssePath: /events`. Server acknowledges the reaction before its
 listener accepts connections, so the CLI retries refused connections for up to
 30 seconds. On exit it sends

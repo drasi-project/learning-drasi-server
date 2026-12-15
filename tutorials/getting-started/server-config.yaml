@@ -25,20 +25,20 @@ instances:
       defaults:
         # Every continuous model (here, every query) keeps its indexes in the durable store
         # (Step 8), unless it names another store.
-        storage:
+        stateStore:
           continuousModels: durable
-      storage:
+      stateStores:
         # A durable store on disk (RocksDB, under the run directory's data/).
         # The PostgreSQL Source keeps its position in the change stream here,
         # and the queries their indexes.
         durable:
-          kind: drasi.rocksdb/indexes
+          kind: drasi.state-store/rocksdb
           config:
             path: ./data/durable
       sources:
         my-postgres:
-          kind: drasi.postgres/changes
-          storage: durable
+          kind: drasi.source/postgres-changes
+          stateStore: durable
           # Existing rows come from the paired bootstrap provider below; then the
           # Source follows the database's changes through logical replication.
           bootstrap:
@@ -58,17 +58,17 @@ instances:
               - table: Message
                 keyColumns: [MessageId]
         location-tracker:
-          kind: drasi.network/http-source
+          kind: drasi.source/http
           config:
             host: 127.0.0.1
             port: ${env:HTTP_PORT:-8182}
       bootstrapProviders:
         # Paired with my-postgres: it takes no settings and reads the Source's.
         my-postgres-bootstrap:
-          kind: drasi.postgres/coordinated-changes-bootstrap
+          kind: drasi.bootstrap-provider/postgres-coordinated-changes
       continuousModels:
         all-messages:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [my-postgres]
           config:
             language: gql
@@ -78,7 +78,7 @@ instances:
             result:
               label: Message
         hello-world-senders:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [all-messages]
           config:
             query: |
@@ -88,7 +88,7 @@ instances:
             result:
               label: HelloWorldSender
         message-counts:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [all-messages]
           config:
             query: |
@@ -97,7 +97,7 @@ instances:
             result:
               label: MessageCount
         inactive-senders:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [my-postgres]
           config:
             query: |
@@ -110,11 +110,11 @@ instances:
             result:
               label: InactiveSender
         messages-with-location:
-          kind: drasi.query/indexed
+          kind: drasi.continuous-model/query
           inputs: [all-messages, location-tracker]
           # The HTTP Source cannot replay missed changes, so this query keeps its
           # indexes in memory and rebuilds them at every start (Step 8).
-          storage: memory
+          stateStore: memory
           config:
             query: |
               MATCH (m:Message)-[:FROM_USER]->(u:UserLocation)
@@ -129,7 +129,7 @@ instances:
               label: LocatedMessage
       reactions:
         log-reaction:
-          kind: drasi.standard/log
+          kind: drasi.reaction/log
           inputs: [all-messages, hello-world-senders]
           config:
             output: stdout

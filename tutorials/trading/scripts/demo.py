@@ -37,9 +37,9 @@ TRADING_QUERY_NAMES = {
 }
 TRADING_SOURCE_NAMES = {"postgres-stocks", "postgres-broker", "price-feed"}
 PLUGINS = (
-    "drasi-continuous-query",
-    "drasi-source-postgres", "drasi-bootstrap-postgres",
-    "drasi-source-http", "drasi-bootstrap-http", "drasi-reaction-sse",
+    "drasi-continuous-model-query",
+    "drasi-source-postgres", "drasi-bootstrap-provider-postgres",
+    "drasi-source-http", "drasi-bootstrap-provider-http", "drasi-reaction-sse",
 )
 
 
@@ -123,7 +123,7 @@ def runtime_ready(body):
 
 
 def components(server_url):
-    """Name -> {id, role, status} of the instance's components, from its runtime."""
+    """Name -> component identity, role, kind, query flag and status from the runtime."""
     body = request(server_url + f"/api/v1/instances/{INSTANCE}/runtime")
     if not runtime_ready(body):
         raise RuntimeError(f"Expected {INSTANCE} to be running: {body}")
@@ -133,7 +133,8 @@ def components(server_url):
 def trading_ready(server_url):
     """True once the app's queries and SSE reaction are merged and every query runs."""
     current = components(server_url)
-    queries = {name for name, item in current.items() if item["role"] == "continuousQuery"}
+    queries = {name for name, item in current.items()
+               if item["role"] == "continuousModel" and item.get("continuousQuery") is True}
     failed = sorted(name for name in queries if current[name]["status"] == "Error")
     if failed:
         raise RuntimeError(f"Trading queries failed: {failed}")

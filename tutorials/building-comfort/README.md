@@ -90,8 +90,8 @@ RUSTUP_TOOLCHAIN=1.95.0 python3 scripts/demo.py build
 The build passes `--locked`, so Cargo uses the committed lockfiles. It builds
 Server and five plugins from the sibling Core checkout: the PostgreSQL source,
 the PostgreSQL bootstrap provider, the SSE reaction, the log reaction,
-and `drasi-continuous-query`, which runs the continuous queries
-(`drasi.query/indexed`). Server creates a query only when the query plugin is
+and `drasi-continuous-model-query`, which runs the continuous queries
+(`drasi.continuous-model/query`). Server creates a query only when the query plugin is
 loaded. The query plugin includes the standard middleware and JQ support. The
 RocksDB store that keeps the queries' state is part of Server itself.
 The build uses `drasi-server/target` unless you set `CARGO_TARGET_DIR`, then
@@ -351,7 +351,7 @@ When Server started for the first time, each query loaded its initial data:
 the source's bootstrap provider read the current `Building`, `Floor`, and
 `Room` rows, and each downstream query started from its upstream query's
 current results. This initial load is called **bootstrap**. Because the
-definition gives every query the `durable` store (`defaults.storage`), each
+definition gives every query the `durable` store (`defaults.stateStore`), each
 query also keeps its indexes, its results, and its position in its inputs on
 disk, under `.runtime/data/`. The source keeps its position in its replication
 slot in the same store. That data is kept under each component's ID, and the
@@ -404,7 +404,7 @@ Reset all rooms when you are done: `python3 scripts/demo.py reset-room`.
 ## How It Works
 Everything you just ran is described by the single `server-config.yaml`. Its
 one instance, `building-comfort-server`, is described by a **graph
-definition**: named `storage`, `sources`, `bootstrapProviders`, `continuousModels`
+definition**: named `stateStores`, `sources`, `bootstrapProviders`, `continuousModels`
 (the six continuous queries) and `reactions`. Each component has a `kind`, the
 plugin that runs it, and a `config` that plugin validates. Its `inputs` name the
 components it reads; Server builds the connections from them, so you do not
@@ -413,19 +413,19 @@ configure the graph's wiring separately.
 ### The Source
 
 ```yaml
-storage:
+stateStores:
   durable:
-    kind: drasi.rocksdb/indexes
+    kind: drasi.state-store/rocksdb
     config:
       path: ./data/durable
 defaults:
-  storage:
+  stateStore:
     continuousModels: durable
 
 sources:
   building-facilities:
-    kind: drasi.postgres/changes
-    storage: durable
+    kind: drasi.source/postgres-changes
+    stateStore: durable
     bootstrap:
       provider: building-facilities-bootstrap
     config:
@@ -449,7 +449,7 @@ sources:
 
 bootstrapProviders:
   building-facilities-bootstrap:
-    kind: drasi.postgres/coordinated-changes-bootstrap
+    kind: drasi.bootstrap-provider/postgres-coordinated-changes
 ```
 
 The PostgreSQL source uses **logical replication (CDC)** to stream changes from
@@ -510,7 +510,7 @@ once, so it can return both the room's measurements and its floor/building conte
 
 ```yaml
 room-comfort:
-  kind: drasi.query/indexed
+  kind: drasi.continuous-model/query
   inputs: [building-facilities]
   config:
     joins:
@@ -539,7 +539,7 @@ properties. It needs neither the original database joins nor the room formula:
 
 ```yaml
 floor-comfort-level-calc:
-  kind: drasi.query/indexed
+  kind: drasi.continuous-model/query
   inputs: [room-comfort]
   config:
     query: |
@@ -556,7 +556,7 @@ so a floor with more rooms does not receive extra weight:
 
 ```yaml
 building-comfort-level-calc:
-  kind: drasi.query/indexed
+  kind: drasi.continuous-model/query
   inputs: [floor-comfort-level-calc]
   config:
     query: |
@@ -572,7 +572,7 @@ the building alert does no aggregation itself:
 
 ```yaml
 building-alert:
-  kind: drasi.query/indexed
+  kind: drasi.continuous-model/query
   inputs: [building-comfort-level-calc]
   config:
     query: |
@@ -595,7 +595,7 @@ the same rule over their corresponding inputs.
 ```yaml
 reactions:
   dashboard:
-    kind: drasi.network/sse-reaction
+    kind: drasi.reaction/sse
     inputs:
       - room-comfort
       - floor-comfort-level-calc
@@ -629,7 +629,7 @@ template. A template reads the new row as `after` and the previous row as
 
 ```yaml
 console-log:
-  kind: drasi.standard/log
+  kind: drasi.reaction/log
   inputs: [room-alert, floor-alert, building-alert]
   config:
     output: stdout
@@ -755,7 +755,7 @@ name. Local builds and the build record remain available for another run.
 - **Fan-out** lets rollups, alert filters and presentation reuse those maintained outputs without repeating the calculation.
 - **Alerts are maintained results**: matching entities appear, change and disappear as their scores cross the comfortable band.
 - **Reactions** are the only way results leave the graph. The SSE reaction serves every query's current rows and changes to the dashboard page, while the log independently consumes the alert outputs.
-- **Bootstrap and live changes** establish the current picture and keep it current. With durable storage (`defaults.storage`), a restart resumes from the saved position instead of bootstrapping again; it still does not replay every alert transition to the reactions.
+- **Bootstrap and live changes** establish the current picture and keep it current. With durable storage (`defaults.stateStore`), a restart resumes from the saved position instead of bootstrapping again; it still does not replay every alert transition to the reactions.
 - **Graph inspection** (`python3 scripts/demo.py graph`) shows every component, its status, and the connections between them.
 
 From here, try editing the comfort formula, adding a new alert query (and adding it to the `dashboard` reaction's `inputs` and the page's `outputs`), or pointing the queries at your own data. After the first start the configuration store holds the instance's configuration, so make such changes through the API: export the definition (`GET .../definition` with `Accept: application/yaml`), edit it, and apply it with `PUT .../definition`. `server-config.yaml` seeds only a new configuration store, for example after `python3 scripts/demo.py cleanup --volumes`.

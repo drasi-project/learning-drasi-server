@@ -351,7 +351,7 @@ def main():
         exported = exported_definition()
         (directory / "definition.yaml").write_text(exported)
         durable = edit(exported, "version: 1\n",
-                       "version: 1\ndefaults:\n  storage:\n    continuousModels: durable\n")
+                       "version: 1\ndefaults:\n  stateStore:\n    continuousModels: durable\n")
         # A durable join is refused before anything is stored: the HTTP Source
         # cannot replay what the join would miss across a restart.
         for method, path in (("POST", "definition/preview"), ("PUT", "definition")):
@@ -360,7 +360,7 @@ def main():
                 ("continuousModels.messages-with-location.inputs[1].from", "M1.a")], refused
         assert demo.api("runtime")["revision"] == before["revision"], "a refused change was stored"
         durable = edit(durable, "  messages-with-location:\n",
-                       "  messages-with-location:\n    storage: memory\n")
+                       "  messages-with-location:\n    stateStore: memory\n")
         (directory / "definition.yaml").write_text(durable)
         preview = demo.api("definition/preview", method="POST", yaml=durable)
         plans = {op["after"]["name"]: (op["plan"]["mode"], op["plan"]["data"])
@@ -375,7 +375,7 @@ def main():
         assert {item["name"]: item["id"] for item in after["components"]
                 if not item.get("owner")} == ids, "a component's ID changed"
         exported = exported_definition()
-        assert "defaults:\n  storage:\n    continuousModels: durable\n" in exported, exported
+        assert "defaults:\n  stateStore:\n    continuousModels: durable\n" in exported, exported
         wait_for("rebuilt filter", lambda: selected("hello-world-senders", Sender="Alice")
                  and selected("hello-world-senders", Sender="Brian Kernighan"))
         assert not demo.snapshot("messages-with-location"), "The rebuilt in-memory join kept HTTP data"

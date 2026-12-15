@@ -1,7 +1,7 @@
 # Copyright 2026 The Drasi Authors.
 # Licensed under the Apache License, Version 2.0.
 name: log-reaction
-kind: drasi.standard/log
+kind: drasi.reaction/log
 inputs: [all-messages, hello-world-senders]
 config:
   output: stdout

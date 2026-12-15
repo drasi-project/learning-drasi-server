@@ -67,7 +67,7 @@ $env:CARGO_BUILD_JOBS = "1"
 python scripts/demo.py build
 ```
 
-The shared source-build helper builds Server and six plugins: the PostgreSQL and MySQL sources, their bootstrap providers, the SSE reaction, and `drasi-continuous-query`, which runs the continuous queries (`drasi.query/indexed`). Server creates a query only when the query plugin is loaded; the RocksDB store that keeps the queries' state is part of Server itself. The helper records provenance and artifact hashes in `.runtime/build.json` and copies the complete build into a private, content-addressed bundle. Startup verifies that bundle; it does not search `PATH`, reuse an old `bin/`, or load the global plugin cache. Rebuild after changing Server or Core.
+The shared source-build helper builds Server and six plugins: the PostgreSQL and MySQL sources, their bootstrap providers, the SSE reaction, and `drasi-continuous-model-query`, which runs the continuous queries (`drasi.continuous-model/query`). Server creates a query only when the query plugin is loaded; the RocksDB store that keeps the queries' state is part of Server itself. The helper records provenance and artifact hashes in `.runtime/build.json` and copies the complete build into a private, content-addressed bundle. Startup verifies that bundle; it does not search `PATH`, reuse an old `bin/`, or load the global plugin cache. Rebuild after changing Server or Core.
 
 Build dependencies may need to be fetched the first time. For an already provisioned offline workspace, set `CARGO_NET_OFFLINE=true`. Serialize builds when sharing a Cargo target directory with another tutorial or agent.
 
@@ -115,7 +115,7 @@ Leave this terminal running. An API listener alone is not proof that the graph o
 
 On the first start, each query reads the current table rows through its source's paired bootstrap provider (bootstrap), and each source then streams live changes. Query chaining propagates those rows through the shared join and the two decisions. A newly opened dashboard reads the queries' current rows and then receives subsequent changes.
 
-The definition gives every query the `durable` store (`defaults.storage`), so each query keeps its indexes, results and pending timers on disk under `.runtime/data/`; the sources keep their positions in the PostgreSQL replication slot and the MySQL binary log in the same store. On a restart the queries resume from their saved positions instead of loading every row again. That state is kept under each component's ID, and the instance's `configurationStore` keeps the configuration, with those IDs, in `.runtime/data/` too, so every component finds its state again. Without it, Server refuses a component that keeps durable state and has no `id` of its own (rule `M1.i`), because each start would give it a new ID, unless the instance sets `predictableComponentIds: true`: Server then derives each such ID from the component's name and the settings that decide its stored state, so it is the same at every start. After the first start the configuration store, not `server-config.yaml`, holds the configuration: change the instance through the API, or start a new store after `cleanup --volumes`. You will try a restart at the end of [Step 4](#step-4-of-4-drive-change).
+The definition gives every query the `durable` store (`defaults.stateStore`), so each query keeps its indexes, results and pending timers on disk under `.runtime/data/`; the sources keep their positions in the PostgreSQL replication slot and the MySQL binary log in the same store. On a restart the queries resume from their saved positions instead of loading every row again. That state is kept under each component's ID, and the instance's `configurationStore` keeps the configuration, with those IDs, in `.runtime/data/` too, so every component finds its state again. Without it, Server refuses a component that keeps durable state and has no `id` of its own (rule `M1.i`), because each start would give it a new ID, unless the instance sets `predictableComponentIds: true`: Server then derives each such ID from the component's name and the settings that decide its stored state, so it is the same at every start. After the first start the configuration store, not `server-config.yaml`, holds the configuration: change the instance through the API, or start a new store after `cleanup --volumes`. You will try a restart at the end of [Step 4](#step-4-of-4-drive-change).
 
 The dashboard and the database volumes are not an event history: the dashboard shows current results, and the SSE reaction does not replay the changes that happened while it was stopped.
 
@@ -226,7 +226,7 @@ observed the vehicle's change.
 ## How It Works
 ### Two sources in one graph
 
-`retail-ops` (`drasi.postgres/changes`) reads PostgreSQL logical replication; `physical-ops` (`drasi.mysql/transactions`) reads MySQL's binary log and publishes each MySQL transaction whole. PostgreSQL enables logical replication and publishes `orders`. MySQL enables ROW-based binlogs, full row images/metadata, and GTID mode, and grants the demo user the replication privileges, plus `RELOAD` for consistent snapshots. Each source has a paired bootstrap provider (`drasi.postgres/coordinated-changes-bootstrap`, `drasi.mysql/coordinated-bootstrap`) that gives each query a consistent snapshot of the existing rows, read with the source's own settings.
+`retail-ops` (`drasi.source/postgres-changes`) reads PostgreSQL logical replication; `physical-ops` (`drasi.source/mysql-transactions`) reads MySQL's binary log and publishes each MySQL transaction whole. PostgreSQL enables logical replication and publishes `orders`. MySQL enables ROW-based binlogs, full row images/metadata, and GTID mode, and grants the demo user the replication privileges, plus `RELOAD` for consistent snapshots. Each source has a paired bootstrap provider (`drasi.bootstrap-provider/postgres-coordinated-changes`, `drasi.bootstrap-provider/mysql-coordinated`) that gives each query a consistent snapshot of the existing rows, read with the source's own settings.
 
 Each `orders` row becomes an `orders` node; each `vehicles` row becomes a `vehicles` node. Both sources are components in the **same graph** as the queries and the dashboard reaction. Every source and query publishes the same kind of graph changes, so a query can consume another query's output just as it consumes source nodes.
 
@@ -236,7 +236,7 @@ Each `orders` row becomes an `orders` node; each `vehicles` row becomes a `vehic
 
 ```yaml
 pickup-state:
-  kind: drasi.query/indexed
+  kind: drasi.continuous-model/query
   inputs: [physical-ops, retail-ops]
   config:
     joins:
@@ -327,7 +327,7 @@ Connections:
 
 ### Dashboard and operations console
 
-The `dashboard` reaction (`drasi.network/sse-reaction`) reads the six displayed queries, not `pickup-state`. Each frame on its event stream names the query (`output.alias`), its position (`sequence`), and its changes, each with an `operation` (`ADD`, `REPLACE`, `PATCH` or `DELETE`), the row's `identity`, and its `before` and `after` rows. The page (`scripts/viewer/`) opens the stream first, reads each query's snapshot, applies only the frames after the position the snapshot was read at, and keeps the rows by identity. Reconnecting reads every snapshot again rather than accumulating on top of old rows.
+The `dashboard` reaction (`drasi.reaction/sse`) reads the six displayed queries, not `pickup-state`. Each frame on its event stream names the query (`output.alias`), its position (`sequence`), and its changes, each with an `operation` (`ADD`, `REPLACE`, `PATCH` or `DELETE`), the row's `identity`, and its `before` and `after` rows. The page (`scripts/viewer/`) opens the stream first, reads each query's snapshot, applies only the frames after the position the snapshot was read at, and keeps the rows by identity. Reconnecting reads every snapshot again rather than accumulating on top of old rows.
 
 The operations console is separate from Drasi. Its Express server runs real, parameterized SQL updates. It polls its own `/api/state` to reflect the two operational tables, but **the Drasi dashboard does not poll those databases**: its updates are CDC-driven. This distinction lets you inspect and change the source systems while observing a genuinely continuous dashboard.
 

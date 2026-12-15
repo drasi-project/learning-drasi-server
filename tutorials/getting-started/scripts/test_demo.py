@@ -10,7 +10,7 @@ import socket
 import tempfile
 import unittest
 import urllib.error
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 
@@ -54,7 +54,7 @@ class TutorialTests(unittest.TestCase):
             for name, query in previous.items():
                 self.assertEqual(queries[name], query)
             for name, query in queries.items():
-                self.assertEqual(query["kind"], "drasi.query/indexed")
+                self.assertEqual(query["kind"], "drasi.continuous-model/query")
                 self.assertTrue(query["config"]["result"]["label"])
                 if name != "all-messages":
                     body = yaml.safe_load((demo.TUTORIAL / f"configs/{name}.yaml").read_text())
@@ -71,15 +71,15 @@ class TutorialTests(unittest.TestCase):
         self.assertEqual(complete["instances"][0]["configurationStore"], STORE)
         definition = complete["instances"][0]["definition"]
         # Step 8: durable query storage, except the join fed by the HTTP Source.
-        self.assertEqual(definition["defaults"], {"storage": {"continuousModels": "durable"}})
+        self.assertEqual(definition["defaults"], {"stateStore": {"continuousModels": "durable"}})
         queries = definition["continuousModels"]
         self.assertEqual(list(queries), expected + ["messages-with-location"])
-        self.assertEqual({name: q.get("storage") for name, q in queries.items()},
+        self.assertEqual({name: q.get("stateStore") for name, q in queries.items()},
                          {name: None for name in expected} | {"messages-with-location": "memory"})
         for name, query in previous.items():
             self.assertEqual(queries[name], query)
         join = dict(queries["messages-with-location"])
-        join.pop("storage")
+        join.pop("stateStore")
         body = yaml.safe_load((demo.TUTORIAL / "configs/messages-with-location.yaml").read_text())
         self.assertEqual(body.pop("name"), "messages-with-location")
         self.assertEqual(body, join)
@@ -98,6 +98,28 @@ class TutorialTests(unittest.TestCase):
         for event in events:
             self.assertEqual(event["operation"], "insert")
             self.assertEqual(event["element"]["labels"], ["UserLocation"])
+
+    def test_viewer_uses_query_flag_not_the_continuous_model_role_or_kind(self):
+        runtime = {"components": [
+            {"name": "custom-query", "role": "continuousModel",
+             "kind": "example.continuous-model/query", "continuousQuery": True},
+            {"name": "not-flagged", "role": "continuousModel",
+             "kind": "drasi.continuous-model/query"},
+            {"name": "arithmetic", "role": "continuousModel",
+             "kind": "drasi.continuous-model/arithmetic"},
+            {"name": "owned", "role": "continuousModel", "continuousQuery": True,
+             "owner": "drasi-server"},
+        ]}
+        viewer = Mock()
+        with patch.dict("sys.modules", {"live_viewer": viewer}), \
+                patch.object(demo, "api", side_effect=[runtime, {}, {}]) as api, \
+                patch.object(demo, "free_port"), \
+                patch.object(demo, "ephemeral_port", return_value=12345):
+            demo.viewer()
+        self.assertEqual(api.call_args_list[0].args, ("runtime",))
+        self.assertEqual(api.call_args_list[1].kwargs["body"]["inputs"], ["custom-query"])
+        self.assertEqual(viewer.serve.call_args.args[2], ["custom-query"])
+        self.assertEqual(api.call_args_list[2].kwargs["method"], "DELETE")
 
     def test_database_initialization_never_drops_existing_data(self):
         sql = (demo.TUTORIAL / "database/init.sql").read_text().upper()
@@ -241,7 +263,7 @@ class TutorialTests(unittest.TestCase):
         (create, path, body), (delete, removed, _) = calls
         self.assertEqual((create, path, delete), ("POST", "reactions", "DELETE"))
         self.assertEqual(body["inputs"], ["all-messages"])
-        self.assertEqual(body["kind"], "drasi.network/sse-reaction")
+        self.assertEqual(body["kind"], "drasi.reaction/sse")
         self.assertEqual(removed, f"reactions/{body['name']}")
         calls.clear()
         with patch.object(demo, "api", side_effect=api), patch.object(

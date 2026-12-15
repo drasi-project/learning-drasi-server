@@ -162,7 +162,7 @@ fn reaction_entry(
 ) -> serde_json::Value {
     serde_json::json!({
         "name": reaction,
-        "kind": "drasi.network/sse-reaction",
+        "kind": "drasi.reaction/sse",
         "description": "Temporary reaction of drasi-sse-cli",
         "inputs": [query],
         "config": {
@@ -638,7 +638,7 @@ mod tests {
         assert_eq!(
             reaction_entry("r", "q", args.sse_port, args.sse_host),
             serde_json::json!({
-                "name": "r", "kind": "drasi.network/sse-reaction",
+                "name": "r", "kind": "drasi.reaction/sse",
                 "description": "Temporary reaction of drasi-sse-cli",
                 "inputs": ["q"],
                 "config": {"host": "127.0.0.1", "port": 8090, "ssePath": "/events"}

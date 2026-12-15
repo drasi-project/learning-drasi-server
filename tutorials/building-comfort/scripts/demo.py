@@ -38,9 +38,9 @@ from local_build import sha256
 
 INSTANCE = "building-comfort-server"
 PLUGINS = (
-    "drasi-continuous-query",
+    "drasi-continuous-model-query",
     "drasi-source-postgres",
-    "drasi-bootstrap-postgres",
+    "drasi-bootstrap-provider-postgres",
     "drasi-reaction-sse",
     "drasi-reaction-log",
 )

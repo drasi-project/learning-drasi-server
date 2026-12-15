@@ -9,14 +9,14 @@ import graph_view
 # GET .../definition and GET .../runtime for Source -> Query -> Query -> Reaction.
 DEFINITION = {
     "version": 1,
-    "sources": {"my-postgres": {"kind": "drasi.postgres/changes",
+    "sources": {"my-postgres": {"kind": "drasi.source/postgres-changes",
                                 "bootstrap": {"provider": "my-postgres-bootstrap"}}},
-    "bootstrapProviders": {"my-postgres-bootstrap": {"kind": "drasi.postgres/coordinated-changes-bootstrap"}},
+    "bootstrapProviders": {"my-postgres-bootstrap": {"kind": "drasi.bootstrap-provider/postgres-coordinated-changes"}},
     "continuousModels": {
-        "message-counts": {"kind": "drasi.query/indexed", "inputs": ["all-messages"]},
-        "all-messages": {"kind": "drasi.query/indexed", "inputs": [{"from": "my-postgres"}]},
+        "message-counts": {"kind": "drasi.continuous-model/query", "inputs": ["all-messages"]},
+        "all-messages": {"kind": "drasi.continuous-model/query", "inputs": [{"from": "my-postgres"}]},
     },
-    "reactions": {"log-reaction": {"kind": "drasi.standard/log",
+    "reactions": {"log-reaction": {"kind": "drasi.reaction/log",
                                    "inputs": ["all-messages", "message-counts.out"]}},
 }
 
@@ -29,8 +29,10 @@ def runtime(*components):
 
 RUNTIME = runtime(
     ("my-postgres", "source", "Running", {}),
-    ("all-messages", "continuousQuery", "Running", {}),
-    ("message-counts", "continuousQuery", "Error", {}),
+    ("all-messages", "continuousModel", "Running",
+     {"kind": "drasi.continuous-model/query", "continuousQuery": True}),
+    ("message-counts", "continuousModel", "Error",
+     {"kind": "drasi.continuous-model/query", "continuousQuery": True}),
     ("log-reaction", "reaction", "Running", {}),
     ("drasi-server.live-view", "reaction", "Running", {"owner": "drasi-server"}),
 )
@@ -65,6 +67,17 @@ class GraphViewTests(unittest.TestCase):
     def test_a_component_not_yet_running_has_no_status(self):
         text = graph_view.render(DEFINITION, runtime(), None)
         self.assertIn("all-messages           continuous model    -", text)
+
+    def test_continuous_model_role_does_not_imply_a_query(self):
+        observed = runtime(
+            ("all-messages", "continuousModel", "Running",
+             {"kind": "drasi.continuous-model/query"}),
+            ("message-counts", "continuousModel", "Running",
+             {"kind": "drasi.continuous-model/arithmetic", "continuousQuery": False}),
+        )
+        components, _ = graph_view.summarize(DEFINITION, observed)
+        self.assertEqual(components["all-messages"], ("continuous model", "Running"))
+        self.assertEqual(components["message-counts"], ("continuous model", "Running"))
 
 
 if __name__ == "__main__":

@@ -55,11 +55,11 @@ these plugins from the local Core checkout:
 
 | Package | Role |
 | --- | --- |
-| `drasi-continuous-query` | Runs the continuous queries |
+| `drasi-continuous-model-query` | Runs the continuous queries |
 | `drasi-source-postgres` | Streams PostgreSQL changes to the queries |
-| `drasi-bootstrap-postgres` | Reads current PostgreSQL rows for each query's initial results |
+| `drasi-bootstrap-provider-postgres` | Reads current PostgreSQL rows for each query's initial results |
 | `drasi-source-http` | Receives simulated price updates over HTTP |
-| `drasi-bootstrap-http` | Loads the initial prices from the Trading API |
+| `drasi-bootstrap-provider-http` | Loads the initial prices from the Trading API |
 | `drasi-reaction-sse` | Streams query result changes to the browser |
 
 The helper copies the plugins into a private folder under `.runtime/builds/`,
@@ -296,7 +296,7 @@ state.
 ```
 
 `inputs` lists the upstream sources or queries by name (`'price-feed'`).
-`app/src/drasi/config.ts` turns each declaration into a `drasi.query/indexed`
+`app/src/drasi/config.ts` turns each declaration into a `drasi.continuous-model/query`
 entry of the instance's definition, and the app merges those entries and the
 `sse-stream` reaction with `PUT /api/v1/instances/trading-server/definition?mode=merge`.
 A query's `result.label` sets the label of the nodes it publishes for
@@ -332,7 +332,7 @@ The exercise adds this query with
 ```json
 {
   "name": "tutorial-price-alerts",
-  "kind": "drasi.query/indexed",
+  "kind": "drasi.continuous-model/query",
   "inputs": ["price-ticker-query"],
   "config": {
     "query": "MATCH (p:Result) WHERE p.price > 200 RETURN p.symbol AS symbol, p.price AS price",
